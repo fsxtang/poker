@@ -175,7 +175,7 @@ function boards(h) {
       return c;
     }));
   }
-  return rows.map((r) => el("div.cards", {}, r.map(at)));
+  return rows.map((r) => el("div.cards", {}, r.map((i) => at(i))));
 }
 
 function winnings(r) {
