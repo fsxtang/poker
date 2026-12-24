@@ -1,0 +1,83 @@
+:root {
+  --bg: light-dark(#fff, #121314); --ink: light-dark(#1b1c1e, #e9e9e6); --dim: light-dark(#6d7076, #94979d);
+  --line: light-dark(#e3e4e6, #2b2d30); --card: light-dark(#fff, #1d1f21); --back: light-dark(#d5d8dc, #3a3d42);
+  --go: light-dark(#0b6e4f, #46b78d); --s: var(--ink); --h: light-dark(#c62f3b, #f0717b);
+  --d: light-dark(#1f63c4, #74a7f5); --c: light-dark(#24803f, #67bd7f);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+main { max-width: 560px; min-height: 100dvh; margin: auto; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 14px; }
+button, input, select { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; min-height: 42px; }
+button { cursor: pointer; } button:disabled { opacity: .4; cursor: default; }
+a.button { display: grid; place-items: center; color: inherit; text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; min-height: 42px; }
+.tabs { margin: 12px 0; }
+button.main { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+button.text { border: 0; padding: 0; min-height: 32px; color: var(--dim); }
+:focus-visible { outline: 2px solid var(--go); outline-offset: 2px; }
+.dim { color: var(--dim); } .up { color: var(--go); } .row { display: flex; gap: 8px; align-items: center; } .row > .grow { flex: 1; min-width: 0; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.start { margin: auto 0; display: grid; gap: 12px; } .start h1 { font-size: 20px; font-weight: 600; margin: 0; }
+
+.seats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.seat { border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; min-height: 84px; min-width: 0; position: relative; overflow: hidden; }
+.seat.away, .seat.fold > :not(.tossed) { opacity: .45; } .seat.turn, .me.turn { border-color: var(--go); }
+.seat .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.tag { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.clock { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--go); }
+
+.cards { display: flex; gap: 3px; }
+.card { width: 38px; height: 52px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 600; font-size: 18px; line-height: 1.05; padding: 0; min-height: 0; flex: none; }
+.card.s { color: var(--s); } .card.h { color: var(--h); } .card.d { color: var(--d); } .card.c { color: var(--c); }
+.card.back { background: var(--back); } .card.empty { border-style: dashed; background: none; }
+.seat .cards { margin-top: 3px; } .seat .card { width: 19px; height: 27px; font-size: 11px; border-radius: 3px; } .seat .cards.many { gap: 1px; } .seat .many .card { width: 17px; }
+.me .card { width: 50px; height: 68px; font-size: 23px; } .me .card.pick { transform: translateY(-8px); border-color: var(--go); }
+
+.board { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; min-height: 170px; }
+.pot { font-size: 18px; font-weight: 600; } .lines { text-align: center; min-height: 20px; }
+.board > .cards .card { width: 54px; height: 74px; font-size: 25px; }
+.plus { display: grid; grid-template: repeat(5, 44px) / repeat(5, 40px); gap: 3px; }
+.plus .card { width: 40px; height: 44px; }
+main:has(.plus) { gap: 10px; }
+.board:has(.plus) { position: relative; }
+.board:has(.plus) .pot { position: absolute; top: 0; left: 20%; }
+.made { margin-top: 6px; }
+.board.two > .cards .card { width: 48px; height: 62px; font-size: 22px; }
+main:has(.two) { gap: 10px; } main:has(.two) .actions:empty { min-height: 0; padding: 0; }
+
+/* Showdown: opponents' cards grow so they can be read */
+.seat .made { font-size: 12px; line-height: 1.25; margin-top: 4px; }
+.seat:has(.made) .card { width: 26px; height: 36px; font-size: 14px; } .seat:has(.made) .many .card { width: 23px; font-size: 13px; }
+.seat.won, .me.won { border-color: var(--go); background: color-mix(in srgb, var(--go) 9%, var(--bg)); }
+.tossed { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--dim); margin-top: 4px; }
+.tossed .card, .seat:has(.made) .tossed .card { width: 19px; height: 27px; font-size: 11px; border-radius: 3px; } .tossed span:first-child { margin-right: 3px; } .tossed .card span { margin: 0; }
+.did { font-size: 12px; color: var(--dim); margin-top: 3px; } .did.up { color: var(--go); font-weight: 600; }
+button.armed { border-color: var(--go); color: var(--go); }
+
+/* Split games */
+.mine { display: flex; gap: 8px; margin-top: 8px; }
+.pairbox { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 7px 4px; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 12px; line-height: 1.25; text-align: center; }
+.me .pairbox .card { width: 44px; height: 58px; font-size: 20px; } .pairbox.gone, .hand.gone { opacity: .4; } button.pairbox[aria-pressed=true] { border-color: var(--go); }
+.hands { display: flex; flex-wrap: wrap; gap: 2px 7px; margin-top: 3px; } .hands .cards { gap: 1px; margin: 0; } .seat .hands .card { width: 14px; height: 21px; }
+.hand { display: flex; align-items: center; gap: 5px; width: 100%; font-size: 11px; line-height: 1.15; } .seat .hand .card { width: 19px; height: 27px; font-size: 11px; }
+.me .cards:has(.card:nth-child(6)) .card { width: 38px; height: 52px; font-size: 18px; } .seat .cards:has(.card:nth-child(6)) .card { width: 14px; }
+main:has(.mine) { gap: 9px; } .me:has(.mine) .secs { top: 9px; bottom: auto; }
+.odds { color: var(--go); font-weight: 600; } .name .odds { float: right; margin-left: 6px; } .me .name .odds { float: none; margin: 0 8px 0 0; } .small { font-size: 12px; }
+.past { display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left; }
+
+/* Motion: short, once, and only on things that just changed */
+@keyframes deal { from { opacity: 0; transform: translateY(-10px); } }
+@keyframes pop { from { opacity: 0; transform: scale(.85); } }
+@keyframes call { 40% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--go) 30%, transparent); } }
+.deal { animation: deal .28s ease-out backwards; } .pop { animation: pop .22s ease-out; transform-origin: left; } .pot.pop { transform-origin: center; }
+.me.call { animation: call .7s ease-out; }
+@media (prefers-reduced-motion: reduce) { .deal, .pop, .me.call { animation: none; } }
+.secs { position: absolute; right: 8px; bottom: 5px; font-size: 12px; color: var(--go); }
+.me { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; position: relative; overflow: hidden; }
+.actions { display: grid; gap: 8px; min-height: 92px; position: sticky; bottom: 0; background: var(--bg); padding: 6px 0; } .actions .row button { flex: 1; padding: 9px 4px; }
+input[type=range] { padding: 0; border: 0; accent-color: var(--go); width: 100%; } .actions input[type=number] { width: 92px; }
+
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--ink); width: min(440px, calc(100vw - 24px)); max-height: 88dvh; padding: 16px; }
+dialog::backdrop { background: rgb(0 0 0 / .35); } dialog h2 { font-size: 14px; margin: 18px 0 8px; } dialog .stack { display: grid; gap: 8px; }
+label.f { display: flex; justify-content: space-between; align-items: center; gap: 12px; } label.f input[type=number] { width: 110px; } label.f input[type=checkbox] { width: 20px; min-height: 20px; accent-color: var(--go); }
+table { width: 100%; border-collapse: collapse; } td, th { text-align: right; padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400; } td:first-child, th:first-child { text-align: left; }
+#toast { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .15s; } #toast.on { opacity: 1; }

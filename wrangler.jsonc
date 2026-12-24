@@ -1,0 +1,20 @@
+{
+  "name": "poker",
+  "main": "src/server.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // From discord.com/developers/applications. This one is public. The client secret never goes in this file.
+  "vars": { "DISCORD_CLIENT_ID": "1585788657061732413" },
+  "durable_objects": { "bindings": [
+    { "name": "TABLES", "class_name": "PokerTable" },
+    { "name": "LEADERBOARD", "class_name": "Leaderboard" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PokerTable"] },
+    { "tag": "v2", "new_sqlite_classes": ["Leaderboard"] }
+  ]
+}
