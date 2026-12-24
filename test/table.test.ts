@@ -50,8 +50,9 @@ test("random sessions: ledger always sums to zero and views never depend on hidd
       else if (x < 15) go(id, { type: "straddle", on: true });
       else if (x < 17) go(t.host, { type: "config", config: { game: rnd(3) ? games[rnd(games.length)] : "choice" } });
       else if (x < 22 && t.deadline !== null) { now = Math.max(now, t.deadline); tick(t, now, rnd); }
+      else if (t.phase === "hand" && t.hand!.phase === "twice") go(t.hand!.players[rnd(t.hand!.players.length)].id, { type: "act", hand: t.handNo, step: 0, action: { type: "twice", yes: rnd(5) > 0 } });
       else if (t.phase === "choice") go(t.seats[t.button]?.id ?? id, { type: "choose", game: games[rnd(games.length)] });
-      else if (t.phase === "hand" && t.hand!.phase !== "runout") {
+      else if (t.phase === "hand" && t.hand!.phase !== "runout" && t.hand!.phase !== "twice") {
         const h = t.hand!, p = h.phase === "discard" || h.phase === "pair" ? h.players.find((q) => q.mustDiscard)! : h.players[h.toAct];
         const ls = h.phase === "bet" ? view(t, p.id, online, now).hand!.legal! : null, l = ls && ls[rnd(ls.length)];
         const inPlay = p.split?.flatMap((s, k) => (s.folded ? [] : [k])) ?? [], keep = p.split && l ? inPlay.slice(0, ls!.indexOf(l) + 1) : undefined;
@@ -187,4 +188,36 @@ test("a members-only table turns guests away", () => {
   command(t, "aa", { type: "config", config: { members: true } }, 0, rnd);
   assert.throws(() => command(t, "aa", { type: "sit" }, 0, rnd), /Discord/);
   command(t, "d-1", { type: "sit" }, 0, rnd);
+});
+test("watching all cards: signed in, unseated, approved, from the next deal, and announced", () => {
+  const { t, rnd } = setup(3);
+  const go = (id: string, c: Command) => command(t, id, c, 0, rnd), see = (id: string | null) => view(t, id, new Set(), 0);
+  const seesAll = (id: string) => see(id).hand!.players.every((p) => p.cards);
+  const nextHand = () => {
+    while (t.phase === "hand") { const h = t.hand!; go(h.players[h.toAct].id, { type: "act", hand: t.handNo, step: h.log.length, action: { type: "fold" } }); }
+    tick(t, t.deadline!, rnd);
+  };
+  join(t, "aa", "Guest"); joinMember(t, "d-1", "Sam");
+  assert.throws(() => go("aa", { type: "watch", on: true }), /Discord/);
+  assert.throws(() => go("d-1", { type: "allow", id: "d-1", yes: true }), /host/);
+  go("p0", { type: "allow", id: "d-1", yes: true }); assert.deepEqual(t.approved, [], "can't approve someone who didn't ask");
+  go("d-1", { type: "watch", on: true }); assert.equal(see("p0").asked[0].name, "Sam"); assert.deepEqual(see("p1").asked, []);
+  go("p0", { type: "allow", id: "d-1", yes: true });
+  assert.ok(!seesAll("d-1"), "not during the current hand"); assert.deepEqual(see(null).allCards, []);
+  nextHand();
+  assert.ok(seesAll("d-1")); assert.ok(!seesAll("p1") && !seesAll("aa"));
+  assert.ok(!JSON.stringify(see("d-1")).includes('"deck"'));
+  for (const id of ["p0", "p1", "aa", null]) assert.deepEqual(see(id).allCards, ["Sam"]);
+  go("d-1", { type: "sit" });
+  assert.ok(!seesAll("d-1")); assert.deepEqual([t.approved, t.watching], [[], []]);
+  assert.throws(() => go("d-1", { type: "watch", on: true }), /seat/);
+});
+test("slow to answer about running it twice: runs once, nobody is sat out", () => {
+  const { t, rnd } = setup(2);
+  const act = (action: object) => { const h = t.hand!; command(t, h.players[h.toAct].id, { type: "act", hand: 1, step: h.log.length, action } as Command, 0, rnd); };
+  act({ type: "raise", to: 200 }); act({ type: "call" });
+  assert.equal(t.hand!.phase, "twice"); assert.equal(t.deadline, 12_000);
+  tick(t, 12_000, rnd);
+  assert.equal(t.hand!.phase, "runout"); assert.equal(t.hand!.second, null);
+  assert.ok(t.seats.every((s) => !s?.out));
 });

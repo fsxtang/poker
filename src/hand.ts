@@ -15,7 +15,7 @@ export interface Player {
   folded: boolean;
   acted: boolean;    // this street
   seen: number;      // the bet level when they last acted
-  mustDiscard: boolean; // still has to discard, or to pair cards in split games
+  mustDiscard: boolean; // still has to discard, pair cards (split games), or answer about running it twice
 }
 export type Action =
   | { type: "fold" } | { type: "check" }
@@ -24,6 +24,7 @@ export type Action =
   | { type: "call"; keep?: number[] }
   | { type: "raise"; to: number; keep?: number[] }
   | { type: "pair"; hands: Card[][] }
+  | { type: "twice"; yes: boolean }
   | { type: "discard"; card: Card };
 export interface Win { board: number; id: string; amount: number; hand: string; split?: number }
 export interface Result {
@@ -35,7 +36,7 @@ export interface Result {
 }
 export interface Hand {
   game: GameId;
-  phase: "bet" | "discard" | "pair" | "runout" | "done";
+  phase: "bet" | "discard" | "pair" | "twice" | "runout" | "done";
   street: number;    // 0 preflop .. 3 river, and up from there in red river
   players: Player[]; // seat order
   button: number;
@@ -47,8 +48,10 @@ export interface Hand {
   bomb: boolean;
   deck: Card[];
   community: Card[];
+  second: Card[] | null; // the other board when an all-in is run twice
+  offerTwice: boolean;
   ghost: { hole: Card[]; stack: number } | null;
-  log: { id: string; street: number; type: string; amount?: number; card?: Card; hands?: Card[][]; keep?: number[] }[];
+  log: { id: string; street: number; type: string; amount?: number; card?: Card; yes?: boolean; hands?: Card[][]; keep?: number[] }[];
   result: Result | null;
 }
 export interface HandOptions {
@@ -61,6 +64,7 @@ export interface HandOptions {
   bomb?: boolean;
   bombAnte?: number;
   straddle?: boolean;
+  twice?: boolean;            // offer to run all-ins twice
   bounty?: number;
   ghostStack?: number | null; // null or missing: no ghost
 }
@@ -84,7 +88,7 @@ export function startHand(o: HandOptions): Hand {
   const h: Hand = {
     game: o.game, phase: "bet", street: 0, button: o.button, toAct: -1,
     currentBet: 0, minRaise: o.bb, bb: o.bb, bounty: o.bounty ?? 0,
-    bomb: g.alwaysBomb || !!o.bomb, community: [], log: [], result: null, deck,
+    bomb: g.alwaysBomb || !!o.bomb, community: [], second: null, offerTwice: !!o.twice, log: [], result: null, deck,
     players: o.players.map((p) => ({
       id: p.id, start: p.stack, stack: p.stack, hole: deck.splice(0, dealt),
       split: g.split ? Array.from({ length: dealt / 2 }, () => ({ cards: [], total: 0, folded: false })) : null,
@@ -183,13 +187,27 @@ function nextStreet(h: Hand) {
   dealOrPause(h);
 }
 
+/** One-board games only, and never while secret discards are still to come. */
+function canRunTwice(h: Hand): boolean {
+  const g = game(h.game);
+  return h.offerTwice && g.boards.length === 1 && !g.redRiver && !g.discardBefore.some((s) => s > h.street + 1);
+}
+
 function dealOrPause(h: Hand) {
-  if (able(h).length <= 1) h.phase = "runout"; // no more betting: caller paces it with runout()
+  if (able(h).length <= 1) {
+    if (canRunTwice(h)) {
+      h.offerTwice = false; // only ask once
+      h.phase = "twice";
+      for (const p of live(h)) p.mustDiscard = true;
+    } else h.phase = "runout"; // no more betting: caller paces it with runout()
+  }
   else dealStreet(h);
 }
 
 function dealStreet(h: Hand) {
-  h.community.push(...h.deck.splice(0, game(h.game).deal[h.street] ?? 1));
+  const n = game(h.game).deal[h.street] ?? 1;
+  h.community.push(...h.deck.splice(0, n));
+  h.second?.push(...h.deck.splice(0, n));
   h.street++;
   if (able(h).length <= 1) nextStreet(h);
   else continueBetting(h, h.button);
@@ -231,6 +249,16 @@ export function act(h: Hand, id: string, a: Action) {
   const i = h.players.findIndex((p) => p.id === id), p = h.players[i];
   if (!p) throw new Error("You are not in this hand");
 
+  if (a.type === "twice") {
+    if (h.phase !== "twice" || !p.mustDiscard) throw new Error("Nothing to decide");
+    p.mustDiscard = false;
+    h.log.push({ id, street: h.street, type: "twice", yes: !!a.yes });
+    if (a.yes && h.players.some((q) => q.mustDiscard)) return; // still waiting for someone
+    if (a.yes) h.second = [...h.community];
+    for (const q of h.players) q.mustDiscard = false; // one no settles it
+    h.phase = "runout";
+    return;
+  }
   if (a.type === "pair") {
     if (h.phase !== "pair" || !p.mustDiscard) throw new Error("Nothing to pair");
     const ok = Array.isArray(a.hands) && a.hands.length === p.split!.length && a.hands.every((x) => Array.isArray(x) && x.length === 2)
@@ -294,9 +322,10 @@ export function act(h: Hand, id: string, a: Action) {
   continueBetting(h, i);
 }
 
-/** Used when the clock runs out: check if free, else fold; throw away the lowest card; pair by rank. */
+/** Used when the clock runs out: check if free, else fold; throw away the lowest card; pair by rank; run it once. */
 export function defaultAction(h: Hand, id: string): Action {
   const p = h.players.find((q) => q.id === id)!;
+  if (h.phase === "twice") return { type: "twice", yes: false };
   if (h.phase === "pair") {
     const c = [...p.hole].sort((a, b) => b - a);
     return { type: "pair", hands: p.split!.map((_, k) => [c[2 * k], c[2 * k + 1]]) };
@@ -306,7 +335,8 @@ export function defaultAction(h: Hand, id: string): Action {
   return { type: legal(h).check ? "check" : "fold" };
 }
 
-export function boardsOf(h: Pick<Hand, "game" | "community">): Card[][] {
+export function boardsOf(h: Pick<Hand, "game" | "community" | "second">): Card[][] {
+  if (h.second) return [h.community, h.second];
   if (game(h.game).redRiver) return [h.community];
   return game(h.game).boards.map((b) => b.filter((k) => k < h.community.length).map((k) => h.community[k]));
 }

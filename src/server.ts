@@ -15,7 +15,10 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const { pathname: path, origin } = new URL(req.url);
     if (path.startsWith("/api/auth/")) return handleAuth(req, env);
+    if (path === "/api/me") return Response.json({ login: loginReady(env), name: (await userOf(req, env))?.name ?? null }, { headers: { "Cache-Control": "no-store" } });
     if (path === "/api/new" && req.method === "POST") {
+      // Stops strangers using up the free plan. Without Discord set up (local testing), anyone can.
+      if (loginReady(env) && !(await userOf(req, env))) return new Response("Sign in with Discord to make a table", { status: 401 });
       const id = hex(crypto.getRandomValues(new Uint8Array(12))); // 96 random bits: not guessable
       await env.TABLES.getByName(id).create();
       return Response.json({ id });

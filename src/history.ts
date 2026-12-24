@@ -19,6 +19,7 @@ export function record(h: Hand, options: HandOptions, names: Record<string, stri
       case "call": return [{ id: l.id, action: { type: "call", keep: l.keep } }];
       case "raise": return [{ id: l.id, action: { type: "raise", to: l.amount!, keep: l.keep } }];
       case "discard": return [{ id: l.id, action: { type: "discard", card: l.card! } }];
+      case "twice": return [{ id: l.id, action: { type: "twice", yes: !!l.yes } }];
       case "pair": return [{ id: l.id, action: { type: "pair", hands: l.hands! } }];
       default: return []; // blinds, antes and refunds happen by themselves
     }

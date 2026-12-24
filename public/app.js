@@ -1,3 +1,4 @@
+import { play, unlock } from "/sound.js";
 const $ = (id) => document.getElementById(id);
 // Tiny DOM helper. Text always goes in as text nodes, so names can't inject HTML.
 function el(tag, props = {}, ...kids) {
@@ -38,6 +39,7 @@ function connect() {
     }
     fresh = changes(v, m);
     v = m;
+    sounds();
     if (pre !== null && pre !== v.handNo) pre = null;
     if (pre !== null && v.hand.legal) { // check/fold was tapped before it was our turn
       pre = null;
@@ -70,11 +72,16 @@ function replayBar() {
 }
 /** Win percentages, worked out in a background thread. Only hands that reached showdown are known, so only those count. */
 let thinker;
+const live_ = { no: -1, odds: new Map() }; // the same thing for the hand being played
+/** Every hand still in is face up: an all-in, or an approved spectator watching. */
+const allUp = (h) => (h.phase === "runout" || v.all) && (!h.ghost || h.ghost.cards)
+  && h.players.every((p) => p.folded || (p.split ? p.split.every((s) => s.folded || s.cards) : p.cards));
 function odds(p, k) {
-  const f = replay?.frames[replay.i], end = replay?.frames.at(-1);
-  if (!f || f.result || f.phase === "pair" || !end.result.showdown) return null;
-  const key = [f.community, f.players.map((q) => q.discards.length)].join("|");
-  if (!replay.odds.has(key)) {
+  const f = replay ? replay.frames[replay.i] : v.hand, end = replay ? replay.frames.at(-1) : f;
+  if (!f || f.result || f.phase === "pair" || (replay ? !end.result.showdown : v.phase !== "hand" || !allUp(f))) return null;
+  if (!replay && live_.no !== v.handNo) { live_.no = v.handNo; live_.odds = new Map(); }
+  const src = replay ?? live_, key = [f.boards.join("/"), f.players.map((q) => [q.discards.length, q.folded, q.split?.map((s) => s.folded)])].join("|");
+  if (!src.odds.has(key)) {
     const who = [], hands = [], dead = [];
     end.players.forEach((e, i) => {
       const q = f.players[i];
@@ -83,18 +90,33 @@ function odds(p, k) {
       else { who.push(e.id); hands.push(q.cards); dead.push(...q.discards); }
     });
     if (end.ghost) { who.push("ghost"); hands.push(end.ghost.cards); }
-    replay.odds.set(key, {}); // asked for
+    src.odds.set(key, {}); // asked for
     thinker ??= Object.assign(new Worker("/equity.js", { type: "module" }), { onmessage: ({ data }) => {
-      if (replay?.no !== data.no) return;
-      replay.odds.set(data.key, Object.fromEntries(data.who.map((w, i) => [w, data.share[i]])));
+      const to = data.past ? replay : live_;
+      if (to?.no !== data.no) return;
+      to.odds.set(data.key, Object.fromEntries(data.who.map((w, i) => [w, data.share[i]])));
       render();
     } });
-    thinker.postMessage({ no: replay.no, key, who, input: { hands, boards: f.boards, dead, omaha: f.game.startsWith("plo"), redRiver: f.game === "redriver" } });
+    thinker.postMessage({ no: src.no, past: !!replay, key, who, input: { hands, boards: f.boards, dead, omaha: f.game.startsWith("plo"), redRiver: f.game === "redriver" } });
   }
-  const x = replay.odds.get(key)[p.id + (k ?? "")];
+  const x = src.odds.get(key)[p.id + (k ?? "")];
   if (x === undefined) return null;
   const n = Math.round(x * 100);
   return el("span.odds", { title: "Average share of the pot" }, x > 0 && n === 0 ? "<1%" : x < 1 && n === 100 ? ">99%" : `${n}%`);
+}
+/** Sounds for whatever just changed. Runs after `fresh` is worked out. */
+const soundOn = () => store("sound") !== "0";
+for (const e of ["pointerdown", "keydown"]) addEventListener(e, () => soundOn() && unlock());
+function sounds() {
+  const h = v.hand;
+  if (!h || !soundOn()) return;
+  const dealt = fresh.hand ? 2 : h.community.length - (fresh.board ?? h.community.length);
+  for (let i = 0; i < dealt; i++) play("card", i * 0.07);
+  for (const p of h.players) if (fresh.acted?.has(p.id)) {
+    const s = { fold: "fold", check: "check", call: "chips", bet: "raise", raise: "raise" }[p.did];
+    if (s) play(s);
+  }
+  if (fresh.turn) play("turn", 0.25);
 }
 /** What is new since the last update. Only these things animate. */
 function changes(old, now) {
@@ -133,8 +155,8 @@ const VERBS = { fold: "folds", check: "checks", call: "calls", raise: "bets", "s
 const nameOf = (id) => id === "ghost" ? "Ghost" : v.hand?.players.find((p) => p.id === id)?.name ?? v.seats.find((s) => s?.id === id)?.name ?? "?";
 
 function boards(h) {
-  const at = (i) => {
-    const c = card(h.community[i]);
+  const at = (i, from = h.community) => {
+    const c = card(from[i]);
     if (i >= fresh.board && i < h.community.length) { c.classList.add("deal"); c.style.animationDelay = `${(i - fresh.board) * 70}ms`; }
     return c;
   };
@@ -144,6 +166,7 @@ function boards(h) {
       [5, 0, 2, 1, 7].map((i, k) => place(i, 3, k + 1)), [6, 3, null, 4, 8].map((i, k) => i !== null && place(i, k + 1, 3)));
   }
   const rows = h.game === "plo2" ? [[0, 1, 2, 6, 8], [3, 4, 5, 7, 9]] : [[0, 1, 2, 3, 4]];
+  if (h.twice) return h.boards.map((b) => el("div.cards", {}, [0, 1, 2, 3, 4].map((i) => at(i, b))));
   if (h.game === "redriver") { // cards shrink so every river stays on one line
     const n = Math.max(5, h.community.length), w = Math.min(54, Math.floor(345 / n) - 3);
     return el("div.cards", {}, Array.from({ length: n }, (_, i) => {
@@ -183,7 +206,7 @@ function status(p, h) {
 }
 const BOARD_NAMES = { plocross: ["Across", "Down"], plo2: ["Top", "Bottom"] };
 // Two-board games drop the ranks for opponents, so a showdown fits on a phone.
-const made = (list, h, short = false) => list.map((m, i) => el("div.made", {}, list.length > 1 && el("span.dim", {}, BOARD_NAMES[h.game][i] + ": "), short && list.length > 1 ? m.split(",")[0] : m));
+const made = (list, h, short = false) => list.map((m, i) => el("div.made", {}, list.length > 1 && el("span.dim", {}, (h.twice ? ["1st", "2nd"] : BOARD_NAMES[h.game])[i] + ": "), short && list.length > 1 ? m.split(",")[0] : m));
 
 const tossed = (p) => p.discards.length > 0 && el("div.tossed", {}, el("span", {}, "threw"), p.discards.map((c) => card(c)));
 
@@ -232,6 +255,10 @@ function actions(h, me) {
     return el("div.actions", {}, el("div", {}, "Dealer's choice: your pick"), Object.entries(GAMES).map(([k, n]) => btn(n, () => send({ type: "choose", game: k }))));
   if (me?.out || (me && me.stack === 0 && v.phase !== "hand" && !me.topUp))
     return el("div.actions", {}, el("div.row", {}, btn(me.stack === 0 ? `Rebuy ${num(v.config.buyIn)}` : "I'm back", () => send(me.stack === 0 ? { type: "topUp" } : { type: "sitOut", out: false }), ".main")));
+  if (!me && v.all) return el("div.actions", {}, el("div.dim", {}, "You can see every hand, and everyone can see that you're watching."), el("div.row", {}, btn("Stop watching", () => send({ type: "watch", on: false }))));
+  if (!me && v.login && isMember()) return el("div.actions", {}, el("div.row", {}, btn(`Sit down with ${num(v.config.buyIn)}`, () => send({ type: "sit" }), ".main")),
+    el("div.row", {}, v.myWatch ? btn(v.myWatch === "next" ? "Watching all cards from the next hand (cancel)" : "Waiting for the host (cancel)", () => send({ type: "watch", on: false }))
+      : btn("Ask to watch all cards", () => send({ type: "watch", on: true }))));
   if (!me) return el("div.actions", {}, el("div.row", {}, btn(`Sit down with ${num(v.config.buyIn)}`, () => send({ type: "sit" }), ".main")));
   if (!v.running && v.phase === "idle") return el("div.actions", {}, v.me === v.host ? el("div.row", {}, btn("Start game", () => send({ type: "run", on: true }), ".main")) : el("div.dim", {}, "Waiting for the host to start"));
   if (v.phase === "idle") { box.append(el("div.dim", {}, "Waiting for a second player")); return box; }
@@ -241,6 +268,9 @@ function actions(h, me) {
   }
   if (v.phase !== "hand") return box;
   const act = (action) => { send({ type: "act", hand: v.handNo, step: h.step, action }); };
+  if (h.mustDiscard && h.phase === "twice")
+    return el("div.actions", {}, el("div.dim", {}, "All in. Everyone has to agree to run it twice."), el("div.row", {},
+      btn("Run it once", () => act({ type: "twice", yes: false })), btn("Run it twice", () => act({ type: "twice", yes: true }), ".main")));
   if (h.mustDiscard && h.phase === "pair")
     return el("div.actions", {}, el("div.dim", {}, "Tap two cards to swap them"), el("div.row", {},
       btn(`Play these ${pairing.length / 2} hands`, () => act({ type: "pair", hands: Array.from({ length: pairing.length / 2 }, (_, k) => pairing.slice(2 * k, 2 * k + 2)) }), ".main")));
@@ -303,12 +333,15 @@ function render() {
   if (keep?.key !== turnKey) { keep = new Set(turnKey ? mine.split.flatMap((s, k) => (s.folded ? [] : [k])) : []); keep.key = turnKey; }
   const k = v.seats.findIndex((s) => s?.id === v.me), order = Array.from({ length: 9 }, (_, i) => v.seats[(k + 1 + i) % 9]).filter((s) => s && s.id !== v.me);
   const lines = v.phase === "choice" ? [`${nameOf(v.chooser)} is picking the game`]
-    : h?.result ? [...resultLines(h), ...v.notes] : h?.phase === "pair" ? ["Everyone is pairing their cards"] : h?.phase === "runout" ? ["All in"] : (h?.last ?? []).map((l) => `${nameOf(l.id)} ${VERBS[l.type]}${l.amount ? " " + amt(l.amount) : ""}`);
+    : h?.result ? [...resultLines(h), ...v.notes] : h?.phase === "twice" ? ["All in. Run it twice?"] : h?.phase === "pair" ? ["Everyone is pairing their cards"] : h?.phase === "runout" ? ["All in"] : (h?.last ?? []).map((l) => `${nameOf(l.id)} ${VERBS[l.type]}${l.amount ? " " + amt(l.amount) : ""}`);
   const title = replay ? `Replay: ${h.name}` : v.phase === "hand" || v.phase === "between" ? h.name + (h.bomb ? " bomb pot" : "") : c.game === "choice" ? "Dealer's choice" : GAMES[c.game];
   const inHand = mine && v.phase === "hand", won = mine && winnings(h.result).has(v.me);
   document.title = !replay && inHand && mine.turn ? "Your turn" : "Poker";
   fill(app,
     el("header", {}, el("div", {}, title, el("span.dim", {}, ` ${num(c.sb)}/${num(c.bb)}${v.handNo ? ` · #${v.handNo}` : ""}${live ? "" : " · reconnecting"}`)), btn("Menu", openMenu, ".text")),
+    !replay && v.allCards.length > 0 && el("div.banner", {}, "Watching all cards: " + v.allCards.join(", ")),
+    !replay && v.asked.map((a) => el("div.banner.ask", {}, el("span.grow", {}, `${a.name} wants to watch all cards`),
+      btn("Allow", () => send({ type: "allow", id: a.id, yes: true })), btn("No", () => send({ type: "allow", id: a.id, yes: false })))),
     el("div.seats", {}, order.map((s) => seatBox(s, h)), h?.ghost && el(`div.seat${winnings(h.result).has("ghost") ? ".won" : ""}`, {}, el("div.name", {}, odds({ id: "ghost" }), "Ghost"), el("div", {}, amt(h.ghost.stack)), el(`div.cards${h.ghost.count > 3 ? ".many" : ""}`, {}, h.ghost.cards ? h.ghost.cards.map((x) => card(x)) : Array.from({ length: h.ghost.count }, () => card(null))), made(h.ghost.made, h, true), status({ id: "ghost" }, h))),
     el(`div.board${h?.boards.length > 1 ? ".two" : ""}`, {}, h && el(`div.pot${fresh.pot ? ".pop" : ""}`, {}, amt(h.pot)), h && boards(h), el("div.lines", {}, lines.map((x) => el("div", {}, x)), replay && !h.result && replay.frames.at(-1).result.showdown && h.phase !== "pair" &&
       el("div.dim.small", {}, `% is among hands that reached showdown${h.game.startsWith("pine") && h.players.some((p) => p.cards?.length > 2) ? ", approximate until the last discard" : ""}`))),
@@ -377,6 +410,8 @@ function drawMenu() {
       me && c.straddle && el("label.f", {}, "Straddle when under the gun", el("input", { type: "checkbox", checked: me.straddle, onchange: (e) => send({ type: "straddle", on: e.target.checked }) })),
       el("label.f", {}, "Show amounts in big blinds", el("input", { type: "checkbox", checked: inBB(), onchange: (e) => { store("bb", e.target.checked ? "1" : "0"); render(); } })),
       el("div.row", {}, btn("Past hands", () => send({ type: "hands" }), ".grow"), btn("Stats", () => send({ type: "stats" }), ".grow")),
+      v.approved.map((a) => el("div.row", {}, el("span.grow", {}, `${a.name} can watch all cards`), btn("Remove", () => send({ type: "allow", id: a.id, yes: false }), ".text"))),
+      el("label.f", {}, "Sounds", el("input", { type: "checkbox", checked: soundOn(), onchange: (e) => { store("sound", e.target.checked ? "1" : "0"); if (e.target.checked) { unlock(); setTimeout(() => play("card"), 100); } } })),
       v.login && (isMember() ? el("div.row", {}, el("span.dim.grow", {}, "Signed in with Discord"), btn("Sign out", async () => { await fetch("/api/auth/logout", { method: "POST" }); location.reload(); }, ".text")) : signIn()),
       host && btn(v.running ? "Pause after this hand" : "Start game", do_({ type: "run", on: !v.running })), !host && !hostOnline && btn("Host is gone, take over", do_({ type: "takeHost" }))),
     el("h2", {}, "Ledger"),
@@ -386,12 +421,12 @@ function drawMenu() {
     v.watching.length ? el("p.dim", {}, "Watching: " + v.watching.join(", ")) : null,
     el("h2", {}, host ? "Settings (from the next hand)" : "Settings (host only)"),
     el("div.stack", {}, el("label.f", {}, "Game", sel), field("Small blind", "sb"), field("Big blind", "bb"), field("Buy-in", "buyIn"), field("Seconds to act", "seconds"), field("Time bank, extra seconds each", "bank"), field("Seconds to view a showdown", "pause"),
-      field("Bomb pot every hand", "bomb", "checkbox"), field("Bomb pot ante", "ante"), v.login && field("Only Discord sign-ins can sit", "members", "checkbox"), field("Allow straddles", "straddle", "checkbox"), field("Ghost (not in pineapple or split)", "ghost", "checkbox"), field("2-7 bounty, 0 is off", "bounty"), field("Nit game payment, 0 is off", "nit")));
+      field("Bomb pot every hand", "bomb", "checkbox"), field("Bomb pot ante", "ante"), v.login && field("Only Discord sign-ins can sit", "members", "checkbox"), field("Allow straddles", "straddle", "checkbox"), field("Offer run it twice", "twice", "checkbox"), field("Ghost (not in pineapple or split)", "ghost", "checkbox"), field("2-7 bounty, 0 is off", "bounty"), field("Nit game payment, 0 is off", "nit")));
 }
 
 function animate() {
   if (v?.left != null) {
-    const ms = Math.max(0, v.left - (performance.now() - received)), full = (v.banking ? v.config.bank : v.config.seconds) * 1000;
+    const ms = Math.max(0, v.left - (performance.now() - received)), full = (v.banking ? v.config.bank : v.hand?.phase === "twice" ? Math.min(12, v.config.seconds) : v.config.seconds) * 1000;
     for (const c of document.querySelectorAll(".clock")) c.style.width = `${Math.min(1, ms / full) * 100}%`;
     for (const c of document.querySelectorAll(".secs")) c.textContent = (v.banking ? "bank " : "") + Math.ceil(ms / 1000);
   }
@@ -400,6 +435,14 @@ function animate() {
 
 if (new URLSearchParams(location.search).get("login") === "failed") { toast("Discord sign-in didn't work. Try again."); history.replaceState(null, "", location.pathname); }
 if (tableId) { connect(); animate(); }
-else $("app").replaceChildren(el("div.start", {}, el("h1", {}, "Poker with friends"),
-  btn("New table", async () => { const r = await fetch("/api/new", { method: "POST" }); if (r.ok) location.href = "/t/" + (await r.json()).id; else toast("Couldn't create a table"); }, ".main"),
-  el("div.dim", {}, "Play money only. Chips have no value.")));
+else home();
+async function home() {
+  const me = await fetch("/api/me").then((r) => r.json()).catch(() => ({ login: false }));
+  const make = btn("New table", async () => {
+    const r = await fetch("/api/new", { method: "POST" });
+    if (r.ok) location.href = "/t/" + (await r.json()).id; else toast(r.status === 401 ? "Sign in with Discord first" : "Couldn't create a table");
+  }, ".main");
+  fill($("app"), el("div.start", {}, el("h1", {}, "Poker with friends"),
+    me.login && !me.name ? [el("a.button", { href: "/api/auth/login" }, "Sign in with Discord to make a table"), el("div.dim", {}, "Joining a friend? Open the link they sent you. No sign-in needed.")] : make,
+    me.name && el("div.dim", {}, `Signed in as ${me.name}`), el("div.dim", {}, "Play money only. Chips have no value.")));
+}

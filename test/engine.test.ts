@@ -24,7 +24,7 @@ function playRandom(rnd: (n: number) => number, id: GameId, unit: number) {
   const o: HandOptions = {
     game: id, button: rnd(n), sb: unit, bb, deck: shuffled(rnd), ghostStack,
     players: start.map((stack, i) => ({ id: `p${i}`, stack })),
-    bomb: rnd(4) === 0, bombAnte: unit * (1 + rnd(6)), straddle: rnd(3) === 0,
+    bomb: rnd(4) === 0, bombAnte: unit * (1 + rnd(6)), straddle: rnd(3) === 0, twice: rnd(2) === 0,
     bounty: unit > 1 ? 0 : rnd(2) * 5,
   };
   let h = startHand(o), steps = 0;
@@ -43,7 +43,10 @@ function playRandom(rnd: (n: number) => number, id: GameId, unit: number) {
     assert.ok(++steps < 2000, "hand terminates");
     h = JSON.parse(JSON.stringify(h)); // state survives being saved and reloaded at any point
     if (h.phase === "runout") runout(h);
-    else if (h.phase === "pair") {
+    else if (h.phase === "twice") {
+      const w = h.players.filter((p) => p.mustDiscard);
+      act(h, w[rnd(w.length)].id, { type: "twice", yes: rnd(6) > 0 });
+    } else if (h.phase === "pair") {
       const w = h.players.filter((p) => p.mustDiscard), p = w[rnd(w.length)], c = [...p.hole];
       for (let i = c.length - 1; i > 0; i--) { const j = rnd(i + 1); [c[i], c[j]] = [c[j], c[i]]; }
       act(h, p.id, { type: "pair", hands: p.split!.map((_, k) => [c[2 * k], c[2 * k + 1]]) });
@@ -113,10 +116,11 @@ for (const id of Object.keys(GAMES) as GameId[]) {
       const r = h.result!;
       const tally = (k: string) => (seen[k] = (seen[k] ?? 0) + 1);
       tally("hands");
+      if (h.second) tally("run twice");
       if (r.showdown) tally("showdowns");
       if (r.pots.length > 1) tally("side pots");
       if (r.pots.length > 3) tally("4+ pots");
-      if (r.pots.some((p) => p.wins.length > game(id).boards.length)) tally("ties");
+      if (r.pots.some((p) => p.wins.length > boardsOf(h).length)) tally("ties");
       if (r.pots.some((p) => p.wins.some((w) => w.id === GHOST))) tally("ghost wins");
       if (r.ghostPaid.length) tally("ghost beaten");
     }
@@ -125,7 +129,7 @@ for (const id of Object.keys(GAMES) as GameId[]) {
     const rnd = seeded(900 + id.length);
     for (let i = 0; i < HANDS; i++) {
       const { h, gs } = playRandom(rnd, id, 1);
-      const cards = [...entriesOf(h).flatMap((e) => e.cards), ...h.community, ...h.deck, ...(h.ghost?.hole ?? []),
+      const cards = [...entriesOf(h).flatMap((e) => e.cards), ...new Set([...h.community, ...(h.second ?? [])]), ...h.deck, ...(h.ghost?.hole ?? []),
         ...h.log.flatMap((l) => (l.card === undefined ? [] : [l.card]))];
       assert.equal(cards.length, 52);
       assert.equal(new Set(cards).size, 52, "no card duplicated or lost");
@@ -134,7 +138,7 @@ for (const id of Object.keys(GAMES) as GameId[]) {
         ghost: h.ghost && { hole: h.ghost.hole, stack: gs },
       });
       // Odd chips may move a payout by at most one chip per pot per board, twice (board split, then ties).
-      const slack = (game(id).split ? 4 : 2) * game(id).boards.length * (h.result!.pots.length + 1);
+      const slack = (game(id).split ? 4 : 2) * boardsOf(h).length * (h.result!.pots.length + 1);
       h.players.forEach((p, k) => {
         const won = sum([...h.result!.pots.flatMap((x) => x.wins), ...h.result!.ghostPaid].filter((w) => w.id === p.id).map((w) => w.amount));
         assert.ok(Math.abs(won - ref.back[k]) <= slack);
@@ -144,7 +148,7 @@ for (const id of Object.keys(GAMES) as GameId[]) {
 }
 test("the simulations actually reached the hard cases", (t) => {
   t.diagnostic(JSON.stringify(seen));
-  for (const k of ["side pots", "4+ pots", "ties", "ghost wins", "ghost beaten"]) assert.ok(seen[k] > 100, k);
+  for (const k of ["run twice", "side pots", "4+ pots", "ties", "ghost wins", "ghost beaten"]) assert.ok(seen[k] > 100, k);
 });
 
 // ---- Hand-picked cases ----
@@ -354,4 +358,32 @@ test("stats: vpip and pfr ignore bomb pots, blinds and checks", () => {
   const b = startHand({ ...base, bomb: true, players: ps(100, 100), deck: shuffled(seeded(5)) });
   finishAll(b); addStats(stats, b);
   assert.equal(stats.A.holdem!.pre, 1); assert.equal(stats.A.holdem!.hands, 2);
+});
+test("run it twice: each board pays half, and one no means once", () => {
+  const go = (yes: boolean[]) => {
+    const h = startHand({ ...base, twice: true, players: ps(100, 100), deck: rig(["As Ah", "Ks Kh"], "2c 2d 7h 8s 9c 9d 3h Kd 4c") });
+    act(h, "A", { type: "raise", to: 100 }); act(h, "B", { type: "call" });
+    assert.equal(h.phase, "twice"); assert.equal(h.community.length, 0);
+    yes.forEach((y, i) => act(h, "AB"[i], { type: "twice", yes: y }));
+    while ((h.phase as Hand["phase"]) === "runout") runout(h);
+    return h;
+  };
+  const two = go([true, true]); // flop 2c 2d 7h, second flop 8s 9c 9d, turns 3h / Kd, rivers 4c / next card
+  assert.equal(two.community.length, 5); assert.equal(two.second!.length, 5);
+  assert.equal(new Set([...two.community, ...two.second!]).size, 10);
+  assert.deepEqual(stacks(two), [100, 100]);
+  const one = go([false]);
+  assert.equal(one.second, null); assert.deepEqual(stacks(one), [200, 0]);
+});
+test("run it twice shares the cards already out, and is only offered once", () => {
+  const h = startHand({ ...base, twice: true, players: ps(100, 100), deck: shuffled(seeded(9)) });
+  act(h, "A", { type: "call" }); act(h, "B", { type: "check" });
+  act(h, "B", { type: "raise", to: 98 }); act(h, "A", { type: "call" });
+  act(h, "B", { type: "twice", yes: true }); act(h, "A", { type: "twice", yes: true });
+  runout(h); runout(h);
+  assert.equal(h.phase, "done");
+  assert.deepEqual(h.second!.slice(0, 3), h.community.slice(0, 3));
+  assert.notDeepEqual(h.second!.slice(3), h.community.slice(3));
+  const never = startHand({ ...base, game: "redriver", twice: true, players: ps(2, 2), deck: shuffled(seeded(9)) });
+  assert.notEqual(never.phase, "twice");
 });

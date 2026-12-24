@@ -62,6 +62,7 @@ button.armed { border-color: var(--go); color: var(--go); }
 .me .cards:has(.card:nth-child(6)) .card { width: 38px; height: 52px; font-size: 18px; } .seat .cards:has(.card:nth-child(6)) .card { width: 14px; }
 main:has(.mine) { gap: 9px; } .me:has(.mine) .secs { top: 9px; bottom: auto; }
 .odds { color: var(--go); font-weight: 600; } .name .odds { float: right; margin-left: 6px; } .me .name .odds { float: none; margin: 0 8px 0 0; } .small { font-size: 12px; }
+.banner { border: 1px solid var(--go); color: var(--go); border-radius: 8px; padding: 7px 12px; text-align: center; } .banner.ask { display: flex; gap: 8px; align-items: center; text-align: left; color: var(--ink); } .banner .grow { flex: 1; min-width: 0; } .banner button { padding: 4px 12px; min-height: 36px; }
 .past { display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left; }
 
 /* Motion: short, once, and only on things that just changed */

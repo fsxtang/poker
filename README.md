@@ -17,7 +17,7 @@ Needs Node 22.18 or newer.
 
 ## Discord login (optional)
 
-Without this, everyone plays as a guest.
+Without this, everyone plays as a guest. With it, only signed-in people can create tables; guests can still join from a link.
 
 1. Create an app at discord.com/developers/applications. Under OAuth2, add these redirects:
    `http://localhost:8787/api/auth/callback` and `https://YOUR-SITE.workers.dev/api/auth/callback`
@@ -52,6 +52,8 @@ Without this, everyone plays as a guest.
 - **Ghost** never bets. At showdown it competes for every contested pot. Beat it and you win its whole stack, even if you were all in short. On a tie it keeps its stack. With two boards, each plays for half its stack.
 - **2-7 bounty** is for hold'em and red river. Win the main pot alone with 2-7 and everyone dealt in pays you. Your hand is shown.
 - **Nit game:** win a pot and show your hand to lose your nit button. Reaching showdown counts as showing. The last holder pays everyone else in the round.
+- **Run it twice** is offered on all-ins in one-board games, except red river. Everyone still in has to agree within 12 seconds. Each board plays for half of every pot.
+- **Watching all cards** needs a Discord sign-in, no seat, and the host's approval. It starts on the next hand, and everyone sees who is watching.
 - **Odd chips** go to the first winner left of the button, and to the first board.
 
 ## Security

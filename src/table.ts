@@ -17,6 +17,7 @@ export interface Config {
   bounty: number;      // 2-7 bounty per player, 0 = off
   nit: number;         // nit game payment per player, 0 = off
   ghost: boolean;
+  twice: boolean;      // offer to run all-ins twice
   members: boolean;    // only people signed in with Discord can sit
 }
 export interface Seat { id: string; stack: number; out: boolean; topUp: boolean; leaving: boolean; straddle: boolean; bank: number }
@@ -35,6 +36,8 @@ export interface Table {
   deadline: number | null;
   banking: string | null; // who is using their time bank
   nit: { players: string[]; holding: string[] } | null;
+  // Spectators who see every hand. Asked, then approved by the host, then `watching` from the next deal.
+  asked: string[]; approved: string[]; watching: string[];
   reported: number;    // last hand sent to the lifetime leaderboard
   opening: HandOptions | null; // how the current hand started, for replays. Secret: holds the deck
   endedAt: number;     // when the last hand finished
@@ -45,21 +48,22 @@ export type Command =
   | { type: "sit"; seat?: number } | { type: "leave" } | { type: "sitOut"; out: boolean }
   | { type: "topUp" } | { type: "straddle"; on: boolean } | { type: "run"; on: boolean }
   | { type: "config"; config: Partial<Config> } | { type: "choose"; game: GameId } | { type: "show" }
+  | { type: "watch"; on: boolean } | { type: "allow"; id: string; yes: boolean }
   | { type: "act"; hand: number; step: number; action: Action };
 
-const CHOICE_MS = 20_000, RUNOUT_MS = 1_500;
+const CHOICE_MS = 20_000, RUNOUT_MS = 1_500, TWICE_MS = 12_000;
 
 export const newTable = (): Table => ({
-  config: { game: "holdem", sb: 1, bb: 2, buyIn: 200, seconds: 30, bank: 60, pause: 7, bomb: false, ante: 4, straddle: false, bounty: 0, nit: 0, ghost: false, members: false },
+  config: { game: "holdem", sb: 1, bb: 2, buyIn: 200, seconds: 30, bank: 60, pause: 7, bomb: false, ante: 4, straddle: false, bounty: 0, nit: 0, ghost: false, twice: true, members: false },
   host: "", running: false, seats: Array(9).fill(null), people: {}, ghostStack: 0, button: -1,
-  handNo: 0, hand: null, phase: "idle", lastGame: "holdem", deadline: null, banking: null, nit: null, reported: 0, opening: null, endedAt: 0, stats: {}, notes: [],
+  handNo: 0, hand: null, phase: "idle", lastGame: "holdem", deadline: null, banking: null, nit: null, asked: [], approved: [], watching: [], reported: 0, opening: null, endedAt: 0, stats: {}, notes: [],
 });
 
 const seated = (t: Table) => t.seats.filter((s): s is Seat => !!s);
 const seatOf = (t: Table, id: string) => seated(t).find((s) => s.id === id);
 const inHand = (t: Table, id: string) => t.phase === "hand" && t.hand!.players.some((p) => p.id === id);
-/** Everyone chooses at once: discards, or pairing in split games. */
-const choosing = (h: Hand) => h.phase === "discard" || h.phase === "pair";
+/** Everyone chooses at once: discards, pairing in split games, or running it twice. */
+const choosing = (h: Hand) => h.phase === "discard" || h.phase === "pair" || h.phase === "twice";
 const nameOf = (t: Table, id: string) => t.people[id]?.name ?? "?";
 
 export function join(t: Table, id: string, name: string) {
@@ -99,6 +103,7 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
       if (k < 0) throw new Error("No free seats");
       t.seats[k] = { id, stack: t.config.buyIn, out: false, topUp: false, leaving: false, straddle: false, bank: t.config.bank * 1000 };
       t.people[id].bought += t.config.buyIn;
+      stopWatching(t, id);
       break;
     }
     case "leave":
@@ -112,6 +117,17 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
     case "run": hostOnly(); t.running = !!c.on; break;
     case "config": hostOnly(); t.config = validConfig({ ...t.config, ...c.config }); if (!t.config.nit) t.nit = null;
       if (c.config.bank !== undefined) for (const s of seated(t)) s.bank = t.config.bank * 1000;
+      break;
+    case "watch":
+      if (!c.on) { stopWatching(t, id); break; }
+      if (!isMember(id)) throw new Error("Sign in with Discord to watch all cards");
+      if (seat) throw new Error("Leave your seat first");
+      if (!t.asked.includes(id) && !t.approved.includes(id)) t.asked.push(id);
+      break;
+    case "allow":
+      hostOnly();
+      if (c.yes && t.asked.includes(c.id) && !seatOf(t, c.id)) { t.asked = t.asked.filter((x) => x !== c.id); t.approved.push(c.id); }
+      else if (!c.yes) stopWatching(t, c.id);
       break;
     case "show": {
       const h = t.hand;
@@ -139,6 +155,10 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
   if (t.phase === "idle") begin(t, now, rnd);
 }
 
+function stopWatching(t: Table, id: string) {
+  for (const k of ["asked", "approved", "watching"] as const) t[k] = t[k].filter((x) => x !== id);
+}
+
 function validConfig(c: Config): Config {
   const int = (v: unknown, lo: number, hi: number, what: string) => {
     if (!Number.isInteger(v) || (v as number) < lo || (v as number) > hi) throw new Error(`${what} must be ${lo} to ${hi}`);
@@ -150,7 +170,7 @@ function validConfig(c: Config): Config {
     game: c.game, bb, sb: int(c.sb, 1, bb, "Small blind"), buyIn: int(c.buyIn, bb, 1e9, "Buy-in"),
     seconds: int(c.seconds, 5, 300, "Timer"), bank: int(c.bank, 0, 600, "Time bank"), pause: int(c.pause, 1, 60, "Pause"), ante: int(c.ante, 1, 1e9, "Ante"),
     bounty: int(c.bounty, 0, 1e9, "Bounty"), nit: int(c.nit, 0, 1e9, "Nit payment"),
-    bomb: !!c.bomb, straddle: !!c.straddle, ghost: !!c.ghost, members: !!c.members,
+    bomb: !!c.bomb, straddle: !!c.straddle, ghost: !!c.ghost, twice: !!c.twice, members: !!c.members,
   };
 }
 
@@ -170,10 +190,12 @@ export function tick(t: Table, now: number, rnd: (n: number) => number) {
       }
       if (s) s.bank = t.banking ? 0 : s.bank;
       const late = choosing(h) ? h.players.filter((p) => p.mustDiscard) : [h.players[h.toAct]];
+      const deciding = h.phase !== "twice"; // being all in and slow to vote is no reason to sit someone out
       for (const p of late) {
+        if ((h.phase as Hand["phase"]) === "runout") break; // the first no already settled it
         act(h, p.id, defaultAction(h, p.id));
         const s = seatOf(t, p.id);
-        if (s) s.out = true; // stops an absent player from slowing down the next hand
+        if (s && deciding) s.out = true; // stops an absent player from slowing down the next hand
       }
     }
     afterAction(t, now);
@@ -202,7 +224,7 @@ function afterAction(t: Table, now: number) {
   // Simultaneous discards share one clock, so one player's discard must not restart it.
   const sameDiscard = choosing(h) && h.log.at(-1)?.type === h.phase && h.log.at(-1)?.street === h.street;
   if (!sameDiscard || t.deadline === null)
-    t.deadline = now + (h.phase === "runout" ? RUNOUT_MS : t.config.seconds * 1000);
+    t.deadline = now + (h.phase === "runout" ? RUNOUT_MS : h.phase === "twice" ? Math.min(TWICE_MS, t.config.seconds * 1000) : t.config.seconds * 1000);
 }
 
 function endHand(t: Table, now: number) {
@@ -273,11 +295,12 @@ function deal(t: Table, id: GameId, now: number, rnd: (n: number) => number) {
   const button = Math.max(0, ps.findIndex((s) => s.id === chooser));
   t.opening = {
     game: id, players: ps.map((s) => ({ id: s.id, stack: s.stack })), button,
-    sb: c.sb, bb: c.bb, bomb: c.bomb, bombAnte: c.ante, bounty: c.bounty,
+    sb: c.sb, bb: c.bb, bomb: c.bomb, bombAnte: c.ante, bounty: c.bounty, twice: c.twice,
     straddle: c.straddle && ps.length > 2 && ps[(button + 3) % ps.length].straddle,
     ghostStack: c.ghost && ghostAllowed(id) ? t.ghostStack : null, deck: shuffled(rnd),
   };
   t.hand = startHand(t.opening);
+  t.watching = t.approved.filter((x) => !seatOf(t, x)); // never in the middle of a hand
   t.lastGame = id; t.handNo++; t.phase = "hand"; t.notes = [];
   if (t.handNo % 20 === 0) for (const s of seated(t)) s.bank = c.bank * 1000;
   for (const p of ps) p.stack = 0; // chips live in the hand until it ends
@@ -298,7 +321,7 @@ export function ledger(t: Table) {
   return { rows, ghost };
 }
 
-const HIDDEN = new Set(["discard", "pair", "uncalled"]); // log entries that are not public actions
+const HIDDEN = new Set(["discard", "pair", "twice", "uncalled"]); // log entries that are not public actions
 /** A player's latest public action on this street. */
 function lastAction(h: Hand, id: string): string | null {
   const now = h.log.filter((l) => l.street === h.street && !HIDDEN.has(l.type));
@@ -309,37 +332,39 @@ function lastAction(h: Hand, id: string): string | null {
 }
 
 /** The hand as `me` may see it. Built field by field, so nothing secret is sent unless listed here.
- *  `past` is for replays: cards that ended up shown are visible from the start. */
-function viewHand(h: Hand, me: string | null, name: (id: string) => string, past?: { shown: string[]; showdown: boolean; end: Hand }) {
+ *  `past` is for replays: cards that ended up shown are visible from the start.
+ *  `all` is for approved spectators: every card except the deck. */
+function viewHand(h: Hand, me: string | null, name: (id: string) => string, past?: { shown: string[]; showdown: boolean; end: Hand }, all = false) {
   const g = game(h.game), open = cardsFaceUp(h), mine = h.players.find((p) => p.id === me);
   const shown = past?.shown ?? h.result?.shown ?? [], showdown = past?.showdown ?? !!h.result?.showdown;
   const end = past?.end ?? h; // a replay must not reveal a hand that was folded later on
   const describeAll = (hole: Card[]) => boardsOf(h).map((b) => describe(bestNow(hole, b, g.omaha)));
+  const splitMade = (c: Card[]) => { const m = describeAll(c); return m.length > 1 ? m.map((x) => x.split(",")[0]).join(" / ") : m[0]; };
   return {
     game: h.game, name: g.name, phase: h.phase, street: h.street, step: h.log.length, bomb: h.bomb, bb: h.bb,
-    pot: h.phase === "done" ? h.result!.pots.reduce((s, p) => s + p.amount, 0) : potTotal(h), community: h.community, boards: boardsOf(h),
+    pot: h.phase === "done" ? h.result!.pots.reduce((s, p) => s + p.amount, 0) : potTotal(h), community: h.community, boards: boardsOf(h), twice: !!h.second,
     players: h.players.map((p, i) => {
-      const visible = p.id === me || shown.includes(p.id) || (open && !p.folded);
+      const visible = all || p.id === me || shown.includes(p.id) || (open && !p.folded);
       return {
         id: p.id, name: name(p.id), stack: p.stack, bet: p.bet, folded: p.folded, button: i === h.button,
         turn: i === h.toAct || (choosing(h) && p.mustDiscard),
-        cards: visible && p.hole.length && (p.id === me || !g.split) ? p.hole as Card[] : null, count: p.hole.length,
+        cards: visible && p.hole.length && (all || p.id === me || !g.split) ? p.hole as Card[] : null, count: p.hole.length,
         // Split games: a hand folded along the way stays hidden even if the player's others are shown down.
         split: p.split && (h.phase !== "pair" || (p.id === me && !p.mustDiscard)) ? p.split.map((s, k) => {
           const e = end.players[i], ended = e.split![k].folded;
-          const see = p.id === me || (visible && (!ended || e.folded || (!showdown && !open)));
-          return { cards: see ? s.cards as Card[] : null, folded: s.folded, made: see ? describeAll(s.cards)[0] : null };
+          const see = all || p.id === me || (visible && (!ended || e.folded || (!showdown && !open)));
+          return { cards: see ? s.cards as Card[] : null, folded: s.folded, made: see && s.cards.length ? splitMade(s.cards) : null };
         }) : null,
         // Discards are face up, but only once everyone has made theirs.
         discards: h.log.flatMap((l) => l.type === "discard" && l.id === p.id
-          && (p.id === me || h.phase !== "discard" || l.street !== h.street) ? [l.card!] : []),
+          && (all || p.id === me || h.phase !== "discard" || l.street !== h.street) ? [l.card!] : []),
         did: lastAction(h, p.id),
         made: visible && p.hole.length && !g.split && (!p.folded || h.result?.shown.includes(p.id)) ? describeAll(p.hole) : [],
       };
     }),
     ghost: h.ghost && {
-      stack: h.ghost.stack, count: h.ghost.hole.length, cards: showdown ? h.ghost.hole as Card[] : null,
-      made: showdown ? describeAll(h.ghost.hole) : [],
+      stack: h.ghost.stack, count: h.ghost.hole.length, cards: all || showdown ? h.ghost.hole as Card[] : null,
+      made: all || showdown ? describeAll(h.ghost.hole) : [],
     },
     // One entry per number of hands kept: [keep 1, keep 2, ...]. Only split games have more than one.
     legal: !past && h.phase === "bet" && mine && h.players[h.toAct] === mine
@@ -352,7 +377,9 @@ function viewHand(h: Hand, me: string | null, name: (id: string) => string, past
 
 /** Everything `me` may see. */
 export function view(t: Table, me: string | null, online: Set<string>, now: number) {
-  const hand = t.hand && viewHand(t.hand, me, (id) => nameOf(t, id));
+  const all = !!me && t.watching.includes(me) && !seatOf(t, me) && !t.hand?.players.some((p) => p.id === me);
+  const who = (ids: string[]) => ids.map((id) => ({ id, name: nameOf(t, id) }));
+  const hand = t.hand && viewHand(t.hand, me, (id) => nameOf(t, id), undefined, all);
   return {
     me, joined: !!me && !!t.people[me], host: t.host, config: t.config, running: t.running, phase: t.phase, handNo: t.handNo, hand,
     chooser: t.phase === "choice" ? t.seats[t.button]?.id ?? null : null,
@@ -362,6 +389,9 @@ export function view(t: Table, me: string | null, online: Set<string>, now: numb
       ...(s.id === me ? { straddle: s.straddle, topUp: s.topUp, bank: s.bank } : {}),
     }),
     watching: [...online].filter((id) => t.people[id] && !seatOf(t, id)).map((id) => nameOf(t, id)),
+    all, allCards: t.watching.map((id) => nameOf(t, id)),
+    myWatch: !me ? null : t.watching.includes(me) ? "on" : t.approved.includes(me) ? "next" : t.asked.includes(me) ? "asked" : null,
+    asked: me === t.host ? who(t.asked) : [], approved: me === t.host ? who(t.approved) : [],
     ledger: ledger(t), notes: t.notes, banking: t.banking,
     left: t.deadline === null ? null : Math.max(0, t.deadline - now), // ms, so client clocks don't matter
   };
