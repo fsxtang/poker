@@ -53,6 +53,9 @@ main:has(.two) { gap: 10px; } main:has(.two) .actions:empty { min-height: 0; pad
 .did { font-size: 12px; color: var(--dim); margin-top: 3px; } .did.up { color: var(--go); font-weight: 600; }
 button.armed { border-color: var(--go); color: var(--go); }
 
+button.link { border: 0; padding: 0; min-height: 34px; text-align: left; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
+.detail td { vertical-align: top; } .detail td:last-child { white-space: nowrap; padding-left: 14px; }
+
 /* Split games */
 .mine { display: flex; gap: 8px; margin-top: 8px; }
 .pairbox { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 7px 4px; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 12px; line-height: 1.25; text-align: center; }

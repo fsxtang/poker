@@ -38,6 +38,8 @@ export interface Table {
   nit: { players: string[]; holding: string[] } | null;
   // Spectators who see every hand. Asked, then approved by the host, then `watching` from the next deal.
   asked: string[]; approved: string[]; watching: string[];
+  ranked: boolean;     // from the next deal, count hands toward lifetime stats
+  handRanked: boolean; // whether the current hand counts; fixed when it is dealt
   reported: number;    // last hand sent to the lifetime leaderboard
   opening: HandOptions | null; // how the current hand started, for replays. Secret: holds the deck
   endedAt: number;     // when the last hand finished
@@ -56,7 +58,7 @@ const CHOICE_MS = 20_000, RUNOUT_MS = 1_500, TWICE_MS = 12_000;
 export const newTable = (): Table => ({
   config: { game: "holdem", sb: 1, bb: 2, buyIn: 200, seconds: 30, bank: 60, pause: 7, bomb: false, ante: 4, straddle: false, bounty: 0, nit: 0, ghost: false, twice: true, members: false },
   host: "", running: false, seats: Array(9).fill(null), people: {}, ghostStack: 0, button: -1,
-  handNo: 0, hand: null, phase: "idle", lastGame: "holdem", deadline: null, banking: null, nit: null, asked: [], approved: [], watching: [], reported: 0, opening: null, endedAt: 0, stats: {}, notes: [],
+  handNo: 0, hand: null, phase: "idle", lastGame: "holdem", deadline: null, banking: null, nit: null, asked: [], approved: [], watching: [], ranked: false, handRanked: false, reported: 0, opening: null, endedAt: 0, stats: {}, notes: [],
 });
 
 const seated = (t: Table) => t.seats.filter((s): s is Seat => !!s);
@@ -301,6 +303,7 @@ function deal(t: Table, id: GameId, now: number, rnd: (n: number) => number) {
   };
   t.hand = startHand(t.opening);
   t.watching = t.approved.filter((x) => !seatOf(t, x)); // never in the middle of a hand
+  t.handRanked = t.ranked;
   t.lastGame = id; t.handNo++; t.phase = "hand"; t.notes = [];
   if (t.handNo % 20 === 0) for (const s of seated(t)) s.bank = c.bank * 1000;
   for (const p of ps) p.stack = 0; // chips live in the hand until it ends
@@ -389,7 +392,7 @@ export function view(t: Table, me: string | null, online: Set<string>, now: numb
       ...(s.id === me ? { straddle: s.straddle, topUp: s.topUp, bank: s.bank } : {}),
     }),
     watching: [...online].filter((id) => t.people[id] && !seatOf(t, id)).map((id) => nameOf(t, id)),
-    all, allCards: t.watching.map((id) => nameOf(t, id)),
+    ranked: t.ranked, all, allCards: t.watching.map((id) => nameOf(t, id)),
     myWatch: !me ? null : t.watching.includes(me) ? "on" : t.approved.includes(me) ? "next" : t.asked.includes(me) ? "asked" : null,
     asked: me === t.host ? who(t.asked) : [], approved: me === t.host ? who(t.approved) : [],
     ledger: ledger(t), notes: t.notes, banking: t.banking,

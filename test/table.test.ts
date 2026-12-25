@@ -221,3 +221,11 @@ test("slow to answer about running it twice: runs once, nobody is sat out", () =
   assert.equal(t.hand!.phase, "runout"); assert.equal(t.hand!.second, null);
   assert.ok(t.seats.every((s) => !s?.out));
 });
+test("a hand is ranked or not when it is dealt; switching midway changes the next one", () => {
+  const { t, rnd } = setup(3);
+  const next = () => { while (t.phase === "hand") { const h = t.hand!; command(t, h.players[h.toAct].id, { type: "act", hand: t.handNo, step: h.log.length, action: { type: "fold" } }, 0, rnd); } tick(t, t.deadline!, rnd); };
+  t.ranked = true; assert.equal(t.handRanked, false);
+  next(); assert.equal(t.handRanked, true);
+  t.ranked = false; assert.equal(t.handRanked, true);
+  next(); assert.equal(t.handRanked, false);
+});

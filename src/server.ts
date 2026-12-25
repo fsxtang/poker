@@ -1,6 +1,6 @@
 // Thin network layer: one Durable Object per table. All poker logic lives in table.ts and hand.ts.
 import { DurableObject } from "cloudflare:workers";
-import { type AuthEnv, type User, handleAuth, isMember, loginReady, userOf } from "./auth.ts";
+import { type AuthEnv, type User, handleAuth, isMember, loginReady, memberId, userOf } from "./auth.ts";
 import { cryptoRnd } from "./cards.ts";
 import { type Saved, type Stats, addStats } from "./history.ts";
 import { type Delta, Leaderboard } from "./leaderboard.ts";
@@ -37,11 +37,13 @@ export default {
 
 export class PokerTable extends DurableObject<Env> {
   t: Table | undefined;
+  owner: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong")); // does not wake the object
     ctx.blockConcurrencyWhile(async () => {
+      if (env.OWNER_DISCORD_ID) this.owner = await memberId(env.OWNER_DISCORD_ID.trim());
       this.t = await ctx.storage.get<Table>("table");
       if (this.t) this.t = { ...newTable(), ...this.t, config: { ...newTable().config, ...this.t.config } }; // fill in fields added since it was saved
     });
@@ -103,6 +105,15 @@ export class PokerTable extends DurableObject<Env> {
         return ws.send(JSON.stringify({ replay: { no: msg.no, frames: viewReplay(JSON.parse(row.data), id) } }));
       }
       if (msg.type === "name") join(t, id, msg.name);
+      else if (msg.type === "ranked" || msg.type === "clearLifetime") {
+        if (id !== this.owner) throw new Error("Only the site owner can do that");
+        if (msg.type === "ranked") t.ranked = !!msg.on;
+        else {
+          const board = this.env.LEADERBOARD.getByName("all");
+          await board.clear();
+          return ws.send(JSON.stringify({ stats: await board.all(), lifetime: true }));
+        }
+      }
       else if (msg.type === "takeHost") {
         if (this.online().has(t.host)) throw new Error("The host is still here");
         if (t.people[id]) t.host = id;
@@ -134,7 +145,7 @@ export class PokerTable extends DurableObject<Env> {
     }
     if (t.hand?.result && t.phase !== "hand" && t.reported !== t.handNo) {
       t.reported = t.handNo;
-      this.report(t);
+      if (t.handRanked) this.report(t);
     }
     await this.ctx.storage.put("table", t);
     // When nothing is happening, wake up only to delete old hands.
@@ -165,7 +176,7 @@ export class PokerTable extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const id = this.idOf(ws);
       if (ws === except || !id) continue;
-      try { ws.send(JSON.stringify({ ...view(this.t, id, online, now), login })); } catch { /* closing */ }
+      try { ws.send(JSON.stringify({ ...view(this.t, id, online, now), login, owner: id === this.owner })); } catch { /* closing */ }
     }
   }
 }

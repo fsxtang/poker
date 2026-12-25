@@ -348,16 +348,59 @@ test("split: three hands each up to 7 players, two each for 8 and 9", () => {
     assert.ok(h.deck.length >= 5);
   }
 });
-test("stats: vpip and pfr ignore bomb pots, blinds and checks", () => {
-  const stats: Stats = {}, h = startHand({ ...base, players: ps(100, 100, 100), deck: rig(["As Ah", "Ks Kh", "2c 3d"], "4s 8d 9c Jh 5c") });
-  act(h, "A", { type: "raise", to: 6 }); act(h, "B", { type: "call" }); act(h, "C", { type: "fold" });
+/** Play a hand from a script like "A r6, B c, C f" and return its stats. x = check, c = call, f = fold, r = raise to. */
+function tracked(n: number, script: string, o: Partial<HandOptions> = {}) {
+  const stats: Stats = {}, h = startHand({ ...base, players: ps(...Array(n).fill(200)), deck: shuffled(seeded(12)), ...o });
+  for (const step of script.split(", ")) {
+    const [id, a] = step.split(" ");
+    assert.equal(h.players[h.toAct].id, id, step);
+    act(h, id, a[0] === "r" ? { type: "raise", to: Number(a.slice(1)) } : { type: a === "x" ? "check" : a === "c" ? "call" : "fold" });
+  }
   finishAll(h); addStats(stats, h);
-  assert.deepEqual(stats.A.holdem, { hands: 1, pre: 1, vpip: 1, pfr: 1, showdowns: 1, showdownsWon: 1, bb: 4 });
-  assert.deepEqual(stats.B.holdem, { hands: 1, pre: 1, vpip: 1, pfr: 0, showdowns: 1, showdownsWon: 0, bb: -3 });
-  assert.deepEqual(stats.C.holdem, { hands: 1, pre: 1, vpip: 0, pfr: 0, showdowns: 0, showdownsWon: 0, bb: -1 });
-  const b = startHand({ ...base, bomb: true, players: ps(100, 100), deck: shuffled(seeded(5)) });
-  finishAll(b); addStats(stats, b);
-  assert.equal(stats.A.holdem!.pre, 1); assert.equal(stats.A.holdem!.hands, 2);
+  return (id: string) => { const { bb, ...s } = stats[id].holdem!; return s; };
+}
+test("stats: 3-bet, steal and folding to a steal", () => {
+  const s = tracked(4, "D f, A r6, B r20, C f, A f"); // button steals, small blind re-raises
+  assert.deepEqual(s("D"), { hands: 1, pre: 1, stealCan: 1 }); // four-handed, first to act is the cutoff
+  assert.deepEqual(s("A"), { hands: 1, pre: 1, vpip: 1, pfr: 1, stealCan: 1, steal: 1 });
+  assert.deepEqual(s("B"), { hands: 1, pre: 1, vpip: 1, pfr: 1, threeBetCan: 1, threeBet: 1, foldStealCan: 1 });
+  assert.deepEqual(s("C"), { hands: 1, pre: 1 }, "facing a 3-bet is not a 3-bet or steal spot");
+  const t = tracked(3, "A r6, B f, C f");
+  for (const id of ["B", "C"]) assert.deepEqual(t(id), { hands: 1, pre: 1, threeBetCan: 1, foldStealCan: 1, foldSteal: 1 });
+});
+test("stats: a walk is not a preflop decision, and a limped pot is no steal", () => {
+  const s = tracked(3, "A f, B f");
+  assert.deepEqual(s("C"), { hands: 1 });
+  assert.deepEqual(s("B"), { hands: 1, pre: 1, stealCan: 1 });
+  assert.equal(tracked(4, "D c, A r8, B f, C f, D f")("A").stealCan, undefined);
+});
+test("stats: c-bets on every street, folding to one, aggression and showdowns", () => {
+  const s = tracked(4, "D r6, A c, B f, C c, C x, D r10, A c, C f, D r20, A c, D r40, A c");
+  const D = s("D"), A = s("A"), C = s("C");
+  assert.deepEqual([D.cbetCan, D.cbet, D.turnCbetCan, D.turnCbet, D.riverCbetCan, D.riverCbet], [1, 1, 1, 1, 1, 1]);
+  assert.deepEqual([D.agg, D.calls, D.flops, D.flopShowdowns], [3, undefined, 1, 1]);
+  assert.deepEqual([A.foldCbetCan, A.foldCbet, A.calls, A.agg, A.flopShowdowns], [1, undefined, 3, undefined, 1]);
+  assert.deepEqual([C.foldCbetCan, C.foldCbet, C.folds, C.flops, C.flopShowdowns], [1, 1, 1, 1, undefined]);
+  assert.equal(s("B").flops, undefined);
+  const donk = tracked(3, "A r6, B f, C c, C r8, A c")("A");
+  assert.equal(donk.cbetCan, undefined, "someone else bet first, so no c-bet chance");
+  const checked = tracked(3, "A r6, B f, C c, C x, A x, C x, A r8, C c")("A");
+  assert.deepEqual([checked.cbetCan, checked.cbet, checked.turnCbetCan], [1, undefined, undefined]);
+});
+test("stats: calling a jam that can't be raised is not a passed-up 3-bet", () => {
+  const s = tracked(2, "A r200, B c");
+  assert.equal(s("B").threeBetCan, undefined); assert.equal(s("B").vpip, 1);
+});
+test("stats: bomb pots skip everything preflop", () => {
+  const s = tracked(3, "B r8, C c, A f", { bomb: true, bombAnte: 4 });
+  assert.deepEqual([s("B").pre, s("B").cbetCan, s("B").agg, s("C").calls, s("A").folds, s("A").flops], [undefined, undefined, 1, 1, 1, 1]);
+});
+test("stats: over random hands nothing happens more often than it could", () => {
+  const rnd = seeded(77), stats: Stats = {};
+  for (const id of Object.keys(GAMES) as GameId[]) for (let i = 0; i < 1500; i++) addStats(stats, playRandom(rnd, id, 1).h);
+  const of = [["vpip", "pre"], ["pfr", "vpip"], ["pre", "hands"], ["threeBet", "threeBetCan"], ["steal", "stealCan"], ["foldSteal", "foldStealCan"], ["cbet", "cbetCan"], ["turnCbetCan", "cbet"], ["turnCbet", "turnCbetCan"],
+    ["riverCbetCan", "turnCbet"], ["foldCbet", "foldCbetCan"], ["flopShowdowns", "flops"], ["flopShowdowns", "showdowns"], ["showdownsWon", "showdowns"], ["flops", "hands"]] as const;
+  for (const games of Object.values(stats)) for (const s of Object.values(games)) for (const [a, b] of of) assert.ok((s[a] ?? 0) <= (s[b] ?? 0), `${a} ${s[a]} > ${b} ${s[b]}`);
 });
 test("run it twice: each board pays half, and one no means once", () => {
   const go = (yes: boolean[]) => {

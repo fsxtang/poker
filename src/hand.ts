@@ -51,7 +51,7 @@ export interface Hand {
   second: Card[] | null; // the other board when an all-in is run twice
   offerTwice: boolean;
   ghost: { hole: Card[]; stack: number } | null;
-  log: { id: string; street: number; type: string; amount?: number; card?: Card; yes?: boolean; hands?: Card[][]; keep?: number[] }[];
+  log: { id: string; street: number; type: string; amount?: number; card?: Card; yes?: boolean; capped?: boolean; hands?: Card[][]; keep?: number[] }[];
   result: Result | null;
 }
 export interface HandOptions {
@@ -318,7 +318,7 @@ export function act(h: Hand, id: string, a: Action) {
   }
   p.acted = true;
   p.seen = h.currentBet;
-  h.log.push({ id, street: h.street, type: a.type, amount, ...(keep && a.type !== "fold" && a.type !== "check" ? { keep } : {}) });
+  h.log.push({ id, street: h.street, type: a.type, amount, ...(ok.raise ? {} : { capped: true }), ...(keep && a.type !== "fold" && a.type !== "check" ? { keep } : {}) });
   continueBetting(h, i);
 }
 

@@ -24,6 +24,8 @@ Without this, everyone plays as a guest. With it, only signed-in people can crea
 2. Put the client ID in `wrangler.jsonc`.
 3. Put the client secret in a file called `.dev.vars` (ignored by git): `DISCORD_CLIENT_SECRET=...`
 4. For the live site: `npx wrangler secret put DISCORD_CLIENT_SECRET`
+5. To make yourself the owner, who can turn on ranked play and clear lifetime stats, set `OWNER_DISCORD_ID`
+   to your Discord user ID the same two ways (`.dev.vars` and `wrangler secret put`). Nobody else can do either.
 
 ## Layout
 

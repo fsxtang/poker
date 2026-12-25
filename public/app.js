@@ -338,7 +338,7 @@ function render() {
   const inHand = mine && v.phase === "hand", won = mine && winnings(h.result).has(v.me);
   document.title = !replay && inHand && mine.turn ? "Your turn" : "Poker";
   fill(app,
-    el("header", {}, el("div", {}, title, el("span.dim", {}, ` ${num(c.sb)}/${num(c.bb)}${v.handNo ? ` · #${v.handNo}` : ""}${live ? "" : " · reconnecting"}`)), btn("Menu", openMenu, ".text")),
+    el("header", {}, el("div", {}, title, el("span.dim", {}, ` ${num(c.sb)}/${num(c.bb)}${v.handNo ? ` · #${v.handNo}` : ""}${v.ranked && !replay ? " · ranked" : ""}${live ? "" : " · reconnecting"}`)), btn("Menu", openMenu, ".text")),
     !replay && v.allCards.length > 0 && el("div.banner", {}, "Watching all cards: " + v.allCards.join(", ")),
     !replay && v.asked.map((a) => el("div.banner.ask", {}, el("span.grow", {}, `${a.name} wants to watch all cards`),
       btn("Allow", () => send({ type: "allow", id: a.id, yes: true })), btn("No", () => send({ type: "allow", id: a.id, yes: false })))),
@@ -376,16 +376,47 @@ function drawStats(stats, lifetime = false) {
   const sel = el("select", { "aria-label": "Game", onchange: () => { statGame = sel.value; drawStats(stats, lifetime); } }, el("option", { value: "all" }, "All games"), played.map((g) => el("option", { value: g }, GAMES[g])));
   sel.value = statGame;
   const rows = stats.map(({ name, games }) => {
-    const t = { name, hands: 0, pre: 0, vpip: 0, pfr: 0, showdowns: 0, showdownsWon: 0, bb: 0 };
-    for (const [g, s] of Object.entries(games)) if (statGame === "all" || g === statGame) for (const k in s) t[k] += s[k];
+    const t = { name };
+    for (const [g, s] of Object.entries(games)) if (statGame === "all" || g === statGame) for (const k in s) t[k] = (t[k] ?? 0) + s[k];
     return t;
-  }).filter((t) => t.hands).sort((a, b) => b.bb - a.bb);
-  const pct = (a, b) => (b ? Math.round((100 * a) / b) + "%" : "–");
+  }).filter((t) => t.hands).sort((a, b) => (b.bb ?? 0) - (a.bb ?? 0));
   const tab = (text, on, msg) => { const b = btn(text, () => send(msg), on ? ".grow.armed" : ".grow"); b.setAttribute("aria-pressed", on); return b; };
   page("Stats", v.login && (isMember() ? el("div.row.tabs", {}, tab("This table", !lifetime, { type: "stats" }), tab("Lifetime", lifetime, { type: "stats", lifetime: true }))
-    : el("div.stack.tabs", {}, el("div.dim", {}, "Sign in to keep lifetime stats across tables."), signIn())), sel, el("table", {}, el("tr", {}, ["Player", "Hands", "VPIP", "PFR", "SD won", "Net BB"].map((x) => el("th.dim", {}, x))),
-    rows.map((t) => el("tr", {}, el("td", {}, t.name), el("td", {}, num(t.hands)), el("td", {}, pct(t.vpip, t.pre)), el("td", {}, pct(t.pfr, t.pre)), el("td", {}, pct(t.showdownsWon, t.showdowns)), el("td" + (t.bb > 0 ? ".up" : ""), {}, signed(Math.round(t.bb * 10) / 10))))),
-    el("p.dim", {}, "VPIP: how often they put chips in by choice preflop. PFR: how often they raised preflop. Both skip bomb pots. SD won: showdowns where they won a pot. Net excludes nit game payments."));
+    : el("div.stack.tabs", {}, el("div.dim", {}, "Sign in to keep lifetime stats across tables."), signIn())), sel,
+    rows.length ? el("table", {}, el("tr", {}, ["Player", "Hands", "VPIP", "PFR", "AF", "Net BB"].map((x) => el("th.dim", {}, x))),
+      rows.map((t) => el("tr", {}, el("td", {}, btn(t.name, () => drawPlayer(t, () => drawStats(stats, lifetime)), ".link")), el("td", {}, num(t.hands)), el("td", {}, pct(t.vpip, t.pre)), el("td", {}, pct(t.pfr, t.pre)), el("td", {}, factor(t)),
+        el("td" + (t.bb > 0 ? ".up" : ""), {}, signed(round(t.bb)))))) : el("p", {}, "No hands yet."),
+    rows.length > 0 && el("p.dim", {}, "Tap a player for everything else."),
+    lifetime && el("p.dim", {}, "Only hands dealt while ranked play is on count here, for people signed in."),
+    lifetime && v.owner && btn("Clear all lifetime stats", () => confirm("Erase everyone's lifetime stats? This can't be undone.") && send({ type: "clearLifetime" })));
+}
+const round = (x = 0) => Math.round(x * 10) / 10;
+const pct = (a = 0, b = 0) => (b ? Math.round((100 * a) / b) + "%" : "–");
+const factor = (t) => (t.calls ? round((t.agg ?? 0) / t.calls).toFixed(1) : t.agg ? "∞" : "–");
+// name, times it happened, chances, what it means, usual range for hold'em
+const DETAILS = [
+  ["VPIP", "vpip", "pre", "Put chips in by choice before the flop", "15 to 20% full ring, 20 to 27% six-handed"],
+  ["PFR", "pfr", "pre", "Raised before the flop", "a few points below VPIP"],
+  ["3-bet", "threeBet", "threeBetCan", "Re-raised the first raise", "3 to 6% full ring"],
+  ["Steal", "steal", "stealCan", "Raised first in from the cutoff, button or small blind"],
+  ["Fold to steal", "foldSteal", "foldStealCan", "Folded a blind to a steal"],
+  ["Flop c-bet", "cbet", "cbetCan", "Bet the flop after raising last before it", "50 to 75%"],
+  ["Turn c-bet", "turnCbet", "turnCbetCan", "Bet again after a flop c-bet"],
+  ["River c-bet", "riverCbet", "riverCbetCan", "Bet a third time"],
+  ["Fold to c-bet", "foldCbet", "foldCbetCan", "Folded to a flop c-bet", "45 to 65%"],
+  ["WTSD", "flopShowdowns", "flops", "Reached showdown after seeing the flop", "20 to 28%"],
+  ["Won at showdown", "showdownsWon", "showdowns", "Won a pot when they got there"],
+];
+function drawPlayer(t, back) {
+  const line = (name, value, count, about, usual) => el("tr", {}, el("td", {}, name, el("div.dim.small", {}, about + (usual && statGame === "holdem" ? `. Usually ${usual}` : ""))), el("td", {}, value, el("div.dim.small", {}, count)));
+  const acts = (t.agg ?? 0) + (t.calls ?? 0) + (t.folds ?? 0);
+  page(t.name, el("div.row", {}, btn("All players", back, ".text")),
+    el("table.detail", {},
+      line("Win rate", `${signed(round((t.bb ?? 0) / t.hands * 100))} BB/100`, `${num(t.hands)} hands`, "Average big blinds won per 100 hands"),
+      DETAILS.map(([name, a, b, about, usual]) => line(name, pct(t[a], t[b]), `${num(t[a] ?? 0)} of ${num(t[b] ?? 0)}`, about, usual)),
+      line("AF", factor(t), `${num(t.agg ?? 0)} to ${num(t.calls ?? 0)}`, "Bets and raises per call, after the flop", "1.7 to 3.5"),
+      line("AFq", pct(t.agg, acts), `${num(t.agg ?? 0)} of ${num(acts)}`, "Share of bets, raises, calls and folds that were bets or raises")),
+    el("p.dim", {}, "Small counts swing a lot, so don't read much into a stat until it has plenty of chances behind it. Bomb pots have no preflop betting, so they only count toward the postflop stats that don't depend on it."));
 }
 
 function openMenu() { drawMenu(); if (!$("menu").open) $("menu").showModal(); }
@@ -410,6 +441,8 @@ function drawMenu() {
       me && c.straddle && el("label.f", {}, "Straddle when under the gun", el("input", { type: "checkbox", checked: me.straddle, onchange: (e) => send({ type: "straddle", on: e.target.checked }) })),
       el("label.f", {}, "Show amounts in big blinds", el("input", { type: "checkbox", checked: inBB(), onchange: (e) => { store("bb", e.target.checked ? "1" : "0"); render(); } })),
       el("div.row", {}, btn("Past hands", () => send({ type: "hands" }), ".grow"), btn("Stats", () => send({ type: "stats" }), ".grow")),
+      v.login && (v.owner ? el("label.f", {}, "Ranked: count hands for lifetime stats", el("input", { type: "checkbox", checked: v.ranked, onchange: (e) => send({ type: "ranked", on: e.target.checked }) }))
+        : el("div.dim", {}, v.ranked ? "Ranked: hands count for lifetime stats" : "Casual: hands don't count for lifetime stats")),
       v.approved.map((a) => el("div.row", {}, el("span.grow", {}, `${a.name} can watch all cards`), btn("Remove", () => send({ type: "allow", id: a.id, yes: false }), ".text"))),
       el("label.f", {}, "Sounds", el("input", { type: "checkbox", checked: soundOn(), onchange: (e) => { store("sound", e.target.checked ? "1" : "0"); if (e.target.checked) { unlock(); setTimeout(() => play("card"), 100); } } })),
       v.login && (isMember() ? el("div.row", {}, el("span.dim.grow", {}, "Signed in with Discord"), btn("Sign out", async () => { await fetch("/api/auth/logout", { method: "POST" }); location.reload(); }, ".text")) : signIn()),

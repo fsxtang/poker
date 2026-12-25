@@ -3,6 +3,7 @@
 export interface AuthEnv {
   DISCORD_CLIENT_ID?: string;     // public, set in wrangler.jsonc
   DISCORD_CLIENT_SECRET?: string; // secret: .dev.vars locally, `wrangler secret put` in production
+  OWNER_DISCORD_ID?: string;      // who runs the site: can turn on ranked play and clear lifetime stats
   DISCORD_URL?: string;           // only changed by tests
 }
 export interface User { id: string; name: string }
@@ -17,6 +18,10 @@ const hex = (b: ArrayBuffer | Uint8Array) => [...new Uint8Array(b as ArrayBuffer
 const toB64 = (s: string) => btoa(String.fromCharCode(...enc.encode(s))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const fromB64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0)));
 const key = (secret: string) => crypto.subtle.importKey("raw", enc.encode("poker session:" + secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+
+/** Other players see this id, so it is a hash of the Discord one. */
+export const memberId = async (discordId: string) =>
+  MEMBER + hex(await crypto.subtle.digest("SHA-256", enc.encode("discord:" + discordId))).slice(0, 16);
 
 export async function makeSession(user: User, secret: string, now: number): Promise<string> {
   const body = toB64(JSON.stringify({ ...user, until: now + DAYS * 86_400_000 }));
@@ -72,8 +77,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response> 
     const me = await fetch(`${discord}/api/v10/users/@me`, { headers: { ...agent, Authorization: `Bearer ${access_token}` } });
     if (!me.ok) { console.error("Discord user lookup failed:", me.status); return go(`${home}?login=failed`, clear); }
     const who = await me.json<{ id: string; username: string; global_name: string | null }>();
-    // Other players see this id, so it is a hash of the Discord one.
-    const id = MEMBER + hex(await crypto.subtle.digest("SHA-256", enc.encode("discord:" + who.id))).slice(0, 16);
+    const id = await memberId(who.id);
     const session = await makeSession({ id, name: who.global_name || who.username }, env.DISCORD_CLIENT_SECRET!, Date.now());
     return go(home, clear, setCookie(url, "session", session, DAYS * 86_400));
   }
