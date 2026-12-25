@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bestNow, category, describe, evaluate, evaluateOmaha, parse, shuffled } from "../src/cards.ts";
 import { GAMES, type GameId, game } from "../src/games.ts";
-import { type Hand, type HandOptions, GHOST, act, boardsOf, entriesOf, legal, potTotal, runout, startHand } from "../src/hand.ts";
+import { type Hand, type HandOptions, GHOST, act, boardsOf, entriesOf, legal, potTotal, rabbitCards, runout, startHand } from "../src/hand.ts";
 import { addStats, type Stats } from "../src/history.ts";
 import { bestHand, cmp, settle } from "./reference.ts";
 
@@ -260,12 +260,12 @@ test("odd chip goes to the first player left of the button", () => {
 });
 test("current hand descriptions", () => {
   const d = (hole: string, board: string, omaha = false) => describe(bestNow(parse(hole), board ? parse(board) : [], omaha));
-  assert.equal(d("6c 6d", ""), "Pair of sixes");
-  assert.equal(d("As Kd", ""), "Ace high");
-  assert.equal(d("As Kd", "Kc 7d 7h"), "Two pair, kings and sevens");
+  assert.equal(d("6c 6d", ""), "Pair of 6s");
+  assert.equal(d("As Kd", ""), "A high");
+  assert.equal(d("As Kd", "Kc 7d 7h"), "Two pair, Ks and 7s");
   assert.equal(d("Ts 3s", "As Ks Qs Js"), "Royal flush");
-  assert.equal(d("Ts Jc 4c 5d", "As Ks Qs 2s", true), "Straight, ace high"); // omaha: one spade is not a flush
-  assert.equal(d("9s 9c 9d 2h 3h", "4c 5c Kd"), "Pair of nines"); // pineapple keeps two
+  assert.equal(d("Ts Jc 4c 5d", "As Ks Qs 2s", true), "Straight, A high"); // omaha: one spade is not a flush
+  assert.equal(d("9s 9c 9d 2h 3h", "4c 5c Kd"), "Pair of 9s"); // pineapple keeps two
 });
 test("on a full board the current hand equals the showdown hand", () => {
   const rnd = seeded(11);
@@ -411,7 +411,7 @@ test("run it twice: each board pays half, and one no means once", () => {
     while ((h.phase as Hand["phase"]) === "runout") runout(h);
     return h;
   };
-  const two = go([true, true]); // flop 2c 2d 7h, second flop 8s 9c 9d, turns 3h / Kd, rivers 4c / next card
+  const two = go([true, true]); // 2c 2d 7h 8s 9c, then 9d 3h Kd 4c and one more
   assert.equal(two.community.length, 5); assert.equal(two.second!.length, 5);
   assert.equal(new Set([...two.community, ...two.second!]).size, 10);
   assert.deepEqual(stacks(two), [100, 100]);
@@ -423,10 +423,51 @@ test("run it twice shares the cards already out, and is only offered once", () =
   act(h, "A", { type: "call" }); act(h, "B", { type: "check" });
   act(h, "B", { type: "raise", to: 98 }); act(h, "A", { type: "call" });
   act(h, "B", { type: "twice", yes: true }); act(h, "A", { type: "twice", yes: true });
-  runout(h); runout(h);
+  const seen = [];
+  while ((h.phase as Hand["phase"]) === "runout") { runout(h); seen.push([h.community.length, h.second!.length]); }
+  assert.deepEqual(seen, [[4, 3], [5, 3], [5, 4], [5, 5], [5, 5]], "first board to the river, then the second, then the result");
   assert.equal(h.phase, "done");
   assert.deepEqual(h.second!.slice(0, 3), h.community.slice(0, 3));
   assert.notDeepEqual(h.second!.slice(3), h.community.slice(3));
   const never = startHand({ ...base, game: "redriver", twice: true, players: ps(2, 2), deck: shuffled(seeded(9)) });
   assert.notEqual(never.phase, "twice");
+});
+test("all-in on two boards: one board finishes before the other starts", () => {
+  for (const [id, want] of [["plo2", [[3, 0], [4, 0], [5, 0], [5, 3], [5, 4], [5, 5], [5, 5]]], ["plocross", [[3, 1], [4, 1], [5, 1], [5, 3], [5, 4], [5, 5], [5, 5]]]] as const) {
+    const h = startHand({ ...base, game: id, players: ps(2, 2), deck: shuffled(seeded(3)) }), seen = [];
+    act(h, "A", { type: "call" });
+    while ((h.phase as Hand["phase"]) === "runout") { runout(h); seen.push(boardsOf(h).map((b) => b.length)); }
+    assert.deepEqual(seen, want, id);
+  }
+});
+test("one board, all in: the river is shown before the result", () => {
+  const h = startHand({ ...base, players: ps(2, 2), deck: shuffled(seeded(3)) }), seen = [];
+  act(h, "A", { type: "call" });
+  while (h.phase !== "done") { seen.push(h.community.length); runout(h); }
+  assert.deepEqual(seen, [0, 3, 4, 5]);
+});
+test("ghost's stack needs a scoop: no chops, no split boards, no short all-in that only wins the main pot", () => {
+  const chop = startHand({ ...base, ghostStack: 40, players: ps(10, 10), deck: rig(["As Kh", "Ah Ks"], "4s 8d 9c Jh 5c", "2c 3d") });
+  act(chop, "A", { type: "raise", to: 10 }); finishAll(chop);
+  assert.deepEqual([...stacks(chop), chop.ghost!.stack], [10, 10, 40]);
+  const side = (ghostHand: string, holes: string[]) => {
+    const h = startHand({ ...base, ghostStack: 40, players: ps(30, 10, 30), deck: rig(holes, "4s 8d 9c Jh 5c", ghostHand) });
+    act(h, "A", { type: "raise", to: 30 }); finishAll(h);
+    return [...stacks(h), h.ghost!.stack];
+  };
+  assert.deepEqual(side("2c 3d", ["Ks Kh", "As Ah", "Qs Qh"]), [40, 30, 0, 40], "B wins the main pot, A the side pot");
+  assert.deepEqual(side("2c 3d", ["As Ah", "Ks Kh", "Qs Qh"]), [110, 0, 0, 0], "A wins both");
+  const two = startHand({ ...base, game: "plo2", ghostStack: 40, players: ps(10, 10), deck: rig(["As Ah 2c 3d", "Ks Kh 2d 3c"], "Ad 8c 9d Jc 4h Kd 8h 9s Jd 4s", "5c 5d 6c 6h") });
+  act(two, "A", { type: "call" }); act(two, "B", { type: "raise", to: legal(two).raise!.max }); act(two, "A", { type: "raise", to: 10 }); finishAll(two);
+  assert.deepEqual([...stacks(two), two.ghost!.stack], [10, 10, 40], "each player wins a board");
+});
+test("rabbit hunting shows exactly the cards that were next", () => {
+  const h = startHand({ ...base, players: ps(100, 100), deck: rig(["As Ah", "Ks Kh"], "4s 8d 9c Jh 5c") });
+  assert.deepEqual(rabbitCards(h), []);
+  act(h, "A", { type: "call" }); act(h, "B", { type: "check" });
+  act(h, "B", { type: "raise", to: 10 }); act(h, "A", { type: "fold" });
+  assert.deepEqual(rabbitCards(h), parse("Jh 5c"));
+  const r = startHand({ ...base, game: "redriver", players: ps(100, 100), deck: rig(["As Ah", "Ks Kh"], "4s 8d 9c Jh 5h 6d 7c 2c") });
+  act(r, "A", { type: "fold" });
+  assert.deepEqual(rabbitCards(r), parse("4s 8d 9c Jh 5h 6d 7c"));
 });

@@ -58,6 +58,7 @@ export function settle(x: RefIn): { back: number[]; ghost: number } {
   // Slice everyone's money at every distinct amount anyone put in, folded or not.
   const cuts = [...new Set(x.put)].filter((v) => v > 0).sort((a, b) => a - b);
   let prev = 0;
+  const got = new Set<number | "ghost">(); // who won anything that was actually fought over
   for (const cut of cuts) {
     const payers = x.put.map((_, i) => i).filter((i) => x.put[i] >= cut);
     const money = (cut - prev) * payers.length;
@@ -68,6 +69,8 @@ export function settle(x: RefIn): { back: number[]; ghost: number } {
     for (let b = 0; b < x.boards.length; b++) {
       const w = winners(el, b), share = money / x.boards.length;
       const g = gh ? cmp(gh[b], hands[w[0]][b]) : -1;
+      if (g >= 0) got.add("ghost");
+      if (g <= 0) for (const i of w) got.add(x.who[i]);
       if (g > 0) ghost += share;
       else {
         const k = w.length + (g === 0 ? 1 : 0);
@@ -76,13 +79,9 @@ export function settle(x: RefIn): { back: number[]; ghost: number } {
       }
     }
   }
-  if (gh) for (let b = 0; b < x.boards.length; b++) {
-    const w = winners(alive, b);
-    if (cmp(hands[w[0]][b], gh[b]) > 0) {
-      const share = x.ghost!.stack / x.boards.length;
-      ghost -= share;
-      for (const i of w) back[i] += share / w.length;
-    }
+  if (gh && got.size === 1 && !got.has("ghost")) { // one player took everything
+    ghost -= x.ghost!.stack;
+    back[alive.find((i) => got.has(x.who[i]))!] += x.ghost!.stack;
   }
   return { back, ghost };
 }

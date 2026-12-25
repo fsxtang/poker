@@ -29,8 +29,7 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.gone) { gone = true; return $("app").replaceChildren(el("div.start", {}, el("h1", {}, "This table doesn't exist"), el("a", { href: "/" }, "Start a new one"))); }
     if (m.error) return toast(m.error);
-    if (m.hands) return drawHands(m.hands);
-    if (m.stats) return drawStats(m.stats, m.lifetime);
+    if (m.hands || m.stats) return $("menu").open && (m.hands ? drawHands(m.hands) : drawStats(m.stats, m.lifetime));
     if (m.replay) { $("menu").close(); replay = { ...m.replay, i: 0, odds: new Map() }; return show(replayView()); }
     table = m; received = performance.now();
     if (replay) { // keep watching, but don't let them miss their turn
@@ -60,7 +59,7 @@ function show(next) { fresh = changes(v, next); v = next; render(); fresh = {}; 
 /** A past hand, dressed up as a table so the normal drawing code can show it. */
 function replayView() {
   const hand = replay.frames[replay.i];
-  return { ...table, hand, handNo: replay.no, phase: hand.result ? "between" : "hand", left: null, notes: [], chooser: null,
+  return { ...table, rabbit: null, canRabbit: false, hand, handNo: replay.no, phase: hand.result ? "between" : "hand", left: null, notes: [], chooser: null,
     seats: hand.players.map((p) => ({ id: p.id, name: p.name, stack: p.stack, online: true })) };
 }
 function replayBar() {
@@ -110,7 +109,7 @@ for (const e of ["pointerdown", "keydown"]) addEventListener(e, () => soundOn() 
 function sounds() {
   const h = v.hand;
   if (!h || !soundOn()) return;
-  const dealt = fresh.hand ? 2 : h.community.length - (fresh.board ?? h.community.length);
+  const dealt = fresh.hand ? 2 : fresh.cards?.length ?? 0;
   for (let i = 0; i < dealt; i++) play("card", i * 0.07);
   for (const p of h.players) if (fresh.acted?.has(p.id)) {
     const s = { fold: "fold", check: "check", call: "chips", bet: "raise", raise: "raise" }[p.did];
@@ -118,13 +117,15 @@ function sounds() {
   }
   if (fresh.turn) play("turn", 0.25);
 }
+/** Board cards on screen: both boards, and any shown by rabbit hunting. */
+const onBoard = (x) => [...new Set([...x.hand.boards.flat(), ...x.hand.community.filter((c) => c >= 0), ...(x.rabbit ?? [])])];
 /** What is new since the last update. Only these things animate. */
 function changes(old, now) {
   const a = old?.hand, b = now.hand;
   if (!old || !b) return {};
   const same = old.handNo === now.handNo, was = (id) => (same ? a.players.find((p) => p.id === id) : null);
   return {
-    hand: !same, board: same ? a.community.length : 0, pot: same && a.pot !== b.pot, result: !!b.result && !(same && a.result),
+    hand: !same, cards: onBoard(now).filter((c) => !same || !onBoard(old).includes(c)), pot: same && a.pot !== b.pot, result: !!b.result && !(same && a.result),
     acted: new Set(b.players.filter((p) => p.did && (p.did !== was(p.id)?.did || p.bet !== was(p.id)?.bet)).map((p) => p.id)),
     turn: !!b.legal && !(same && a.legal && a.step === b.step),
   };
@@ -138,7 +139,7 @@ setInterval(() => { // notices dead connections, e.g. after a phone was locked
 
 const RANKS = "23456789TJQKA", SUITS = ["c", "d", "h", "s"], GLYPH = ["♣", "♦", "♥", "♠"];
 function card(c, props) {
-  if (c === undefined) return el("div.card.empty");
+  if (c === undefined || c < 0) return el("div.card.empty");
   if (c === null) return el("div.card.back");
   const r = RANKS[c >> 2];
   return el(`${props ? "button" : "div"}.card.${SUITS[c & 3]}`, { ...props, "aria-label": r + GLYPH[c & 3] }, el("span", {}, r === "T" ? "10" : r), el("span", {}, GLYPH[c & 3]));
@@ -155,9 +156,11 @@ const VERBS = { fold: "folds", check: "checks", call: "calls", raise: "bets", "s
 const nameOf = (id) => id === "ghost" ? "Ghost" : v.hand?.players.find((p) => p.id === id)?.name ?? v.seats.find((s) => s?.id === id)?.name ?? "?";
 
 function boards(h) {
-  const at = (i, from = h.community) => {
-    const c = card(from[i]);
-    if (i >= fresh.board && i < h.community.length) { c.classList.add("deal"); c.style.animationDelay = `${(i - fresh.board) * 70}ms`; }
+  const extra = v.rabbit ?? [], all = [...h.community, ...extra];
+  const at = (i, from = all) => {
+    const c = card(from[i]), k = fresh.cards?.indexOf(from[i]) ?? -1;
+    if (extra.includes(from[i])) c.classList.add("rabbit");
+    if (k >= 0) { c.classList.add("deal"); c.style.animationDelay = `${k * 70}ms`; }
     return c;
   };
   if (h.game === "plocross") {
@@ -168,7 +171,7 @@ function boards(h) {
   const rows = h.game === "plo2" ? [[0, 1, 2, 6, 8], [3, 4, 5, 7, 9]] : [[0, 1, 2, 3, 4]];
   if (h.twice) return h.boards.map((b) => el("div.cards", {}, [0, 1, 2, 3, 4].map((i) => at(i, b))));
   if (h.game === "redriver") { // cards shrink so every river stays on one line
-    const n = Math.max(5, h.community.length), w = Math.min(54, Math.floor(345 / n) - 3);
+    const n = Math.max(5, all.length), w = Math.min(54, Math.floor(345 / n) - 3);
     return el("div.cards", {}, Array.from({ length: n }, (_, i) => {
       const c = at(i);
       Object.assign(c.style, { width: w + "px", height: w * 1.37 + "px", fontSize: w * .46 + "px" });
@@ -192,7 +195,7 @@ function resultLines(h) {
   const r = h.result, sum = winnings(r);
   if (!r) return [];
   const out = [...sum].map(([id, s]) => `${nameOf(id)} wins ${amt(s.n)}${s.hands.size ? " with " + [...s.hands].join(" / ").toLowerCase() : ""}`);
-  for (const w of r.ghostPaid) out.push(`${nameOf(w.id)} beats the ghost for ${amt(w.amount)}`);
+  for (const w of r.ghostPaid) out.push(`${nameOf(w.id)} scoops the ghost's stack: ${amt(w.amount)}`);
   if (r.bounty) out.push(`${nameOf(r.bounty.winner)} collects the 2-7 bounty: ${amt(Object.values(r.bounty.each).reduce((a, b) => a + b, 0))}`);
   return out;
 }
@@ -253,8 +256,10 @@ function actions(h, me) {
   const box = el("div.actions");
   if (v.phase === "choice" && v.chooser === v.me)
     return el("div.actions", {}, el("div", {}, "Dealer's choice: your pick"), Object.entries(GAMES).map(([k, n]) => btn(n, () => send({ type: "choose", game: k }))));
-  if (me?.out || (me && me.stack === 0 && v.phase !== "hand" && !me.topUp))
-    return el("div.actions", {}, el("div.row", {}, btn(me.stack === 0 ? `Rebuy ${num(v.config.buyIn)}` : "I'm back", () => send(me.stack === 0 ? { type: "topUp" } : { type: "sitOut", out: false }), ".main")));
+  if (me?.stack === 0) // null while they are in a hand
+    return me.ask || me.add ? el("div.actions", {}, el("div.dim", {}, me.ask ? `Waiting for the host to approve ${num(me.ask)}` : `${num(me.add)} arrives next hand`), el("div.row", {}, btn("Change amount", openChips), me.ask > 0 && btn("Cancel", () => send({ type: "buy", amount: 0 }))))
+      : el("div.actions", {}, el("div.row", {}, btn("Rebuy", openChips, ".main")));
+  if (me?.out) return el("div.actions", {}, el("div.row", {}, btn("I'm back", () => send({ type: "sitOut", out: false }), ".main")));
   if (!me && v.all) return el("div.actions", {}, el("div.dim", {}, "You can see every hand, and everyone can see that you're watching."), el("div.row", {}, btn("Stop watching", () => send({ type: "watch", on: false }))));
   if (!me && v.login && isMember()) return el("div.actions", {}, el("div.row", {}, btn(`Sit down with ${num(v.config.buyIn)}`, () => send({ type: "sit" }), ".main")),
     el("div.row", {}, v.myWatch ? btn(v.myWatch === "next" ? "Watching all cards from the next hand (cancel)" : "Waiting for the host (cancel)", () => send({ type: "watch", on: false }))
@@ -262,6 +267,7 @@ function actions(h, me) {
   if (!me) return el("div.actions", {}, el("div.row", {}, btn(`Sit down with ${num(v.config.buyIn)}`, () => send({ type: "sit" }), ".main")));
   if (!v.running && v.phase === "idle") return el("div.actions", {}, v.me === v.host ? el("div.row", {}, btn("Start game", () => send({ type: "run", on: true }), ".main")) : el("div.dim", {}, "Waiting for the host to start"));
   if (v.phase === "idle") { box.append(el("div.dim", {}, "Waiting for a second player")); return box; }
+  if (v.canRabbit) box.append(el("div.row", {}, btn("Rabbit hunt: see what was coming", () => send({ type: "rabbit" }))));
   if (v.phase === "between" && h.result && h.players.some((p) => p.id === v.me) && !h.result.shown.includes(v.me)) {
     const nit = me.nit && winnings(h.result).has(v.me);
     box.append(el("div.row", {}, btn(nit ? "Show my hand to lose the nit button" : "Show my hand", () => send({ type: "show" }), nit ? ".main" : "")));
@@ -314,6 +320,12 @@ function actions(h, me) {
   return box;
 }
 
+/** During an all-in on two boards, say which one is being dealt. */
+function runLine(h) {
+  const k = h.boards.findIndex((b) => b.length < 5);
+  return h.boards.length > 1 && k >= 0 ? `All in. ${k ? "Second" : "First"} board` : "All in";
+}
+
 function render() {
   const app = $("app"), me = v.seats.find((s) => s?.id === v.me), named = v.joined;
   if (!named) {
@@ -333,15 +345,17 @@ function render() {
   if (keep?.key !== turnKey) { keep = new Set(turnKey ? mine.split.flatMap((s, k) => (s.folded ? [] : [k])) : []); keep.key = turnKey; }
   const k = v.seats.findIndex((s) => s?.id === v.me), order = Array.from({ length: 9 }, (_, i) => v.seats[(k + 1 + i) % 9]).filter((s) => s && s.id !== v.me);
   const lines = v.phase === "choice" ? [`${nameOf(v.chooser)} is picking the game`]
-    : h?.result ? [...resultLines(h), ...v.notes] : h?.phase === "twice" ? ["All in. Run it twice?"] : h?.phase === "pair" ? ["Everyone is pairing their cards"] : h?.phase === "runout" ? ["All in"] : (h?.last ?? []).map((l) => `${nameOf(l.id)} ${VERBS[l.type]}${l.amount ? " " + amt(l.amount) : ""}`);
+    : h?.result ? [...resultLines(h), ...v.notes] : h?.phase === "twice" ? ["All in. Run it twice?"] : h?.phase === "pair" ? ["Everyone is pairing their cards"] : h?.phase === "runout" ? [runLine(h)] : (h?.last ?? []).map((l) => `${nameOf(l.id)} ${VERBS[l.type]}${l.amount ? " " + amt(l.amount) : ""}`);
   const title = replay ? `Replay: ${h.name}` : v.phase === "hand" || v.phase === "between" ? h.name + (h.bomb ? " bomb pot" : "") : c.game === "choice" ? "Dealer's choice" : GAMES[c.game];
   const inHand = mine && v.phase === "hand", won = mine && winnings(h.result).has(v.me);
   document.title = !replay && inHand && mine.turn ? "Your turn" : "Poker";
   fill(app,
-    el("header", {}, el("div", {}, title, el("span.dim", {}, ` ${num(c.sb)}/${num(c.bb)}${v.handNo ? ` · #${v.handNo}` : ""}${v.ranked && !replay ? " · ranked" : ""}${live ? "" : " · reconnecting"}`)), btn("Menu", openMenu, ".text")),
+    el("header", {}, el("div", {}, title, el("span.dim", {}, ` ${num(c.sb)}/${num(c.bb)}${v.handNo ? ` · #${v.handNo}` : ""}${v.ranked && !replay ? " · ranked" : ""}${live ? "" : " · reconnecting"}`)), !replay && el("nav", {}, btn("Stats", openStats, ".text"), btn("You", () => open(drawYou), ".text"), btn("Table", () => open(drawTable), ".text"))),
     !replay && v.allCards.length > 0 && el("div.banner", {}, "Watching all cards: " + v.allCards.join(", ")),
     !replay && v.asked.map((a) => el("div.banner.ask", {}, el("span.grow", {}, `${a.name} wants to watch all cards`),
       btn("Allow", () => send({ type: "allow", id: a.id, yes: true })), btn("No", () => send({ type: "allow", id: a.id, yes: false })))),
+    !replay && v.buys.map((b) => el("div.banner.ask", {}, el("span.grow", {}, `${b.name} wants to add ${num(b.amount)}`),
+      btn("Approve", () => send({ type: "approveBuy", id: b.id, amount: b.amount, yes: true })), btn("No", () => send({ type: "approveBuy", id: b.id, amount: b.amount, yes: false })))),
     el("div.seats", {}, order.map((s) => seatBox(s, h)), h?.ghost && el(`div.seat${winnings(h.result).has("ghost") ? ".won" : ""}`, {}, el("div.name", {}, odds({ id: "ghost" }), "Ghost"), el("div", {}, amt(h.ghost.stack)), el(`div.cards${h.ghost.count > 3 ? ".many" : ""}`, {}, h.ghost.cards ? h.ghost.cards.map((x) => card(x)) : Array.from({ length: h.ghost.count }, () => card(null))), made(h.ghost.made, h, true), status({ id: "ghost" }, h))),
     el(`div.board${h?.boards.length > 1 ? ".two" : ""}`, {}, h && el(`div.pot${fresh.pot ? ".pop" : ""}`, {}, amt(h.pot)), h && boards(h), el("div.lines", {}, lines.map((x) => el("div", {}, x)), replay && !h.result && replay.frames.at(-1).result.showdown && h.phase !== "pair" &&
       el("div.dim.small", {}, `% is among hands that reached showdown${h.game.startsWith("pine") && h.players.some((p) => p.cards?.length > 2) ? ", approximate until the last discard" : ""}`))),
@@ -352,16 +366,32 @@ function render() {
       pairing && pairer(), mine?.split && myHands(mine, h), mine && tossed(mine), mine && made(mine.made, h),
       inHand && mine.turn && clock()),
     replay ? replayBar() : actions(h, me));
-  if ($("menu").open && !$("menu").dataset.page && !$("menu").contains(document.activeElement?.closest("input,select"))) drawMenu();
+  if ($("menu").open && livePage && !$("menu").contains(document.activeElement?.closest("input,select"))) livePage();
 }
 
-/** Sub-pages of the menu. */
+// ---- The three pages behind the header: Stats, You and Table ----
+let livePage = null; // redrawn whenever the table changes; other pages stay as they are
+function open(draw) { livePage = draw; draw(); if (!$("menu").open) $("menu").showModal(); }
 function page(title, ...kids) {
-  $("menu").dataset.page = title;
-  fill($("menu"), el("div.row", {}, el("strong.grow", {}, title), btn("Back", drawMenu, ".text"), btn("Close", () => $("menu").close(), ".text")), ...kids);
+  fill($("menu"), el("div.row", {}, el("strong.grow", {}, title), btn("Close", () => $("menu").close(), ".text")), ...kids);
+}
+const tabs = (...list) => el("div.row.tabs", {}, list.map(([text, on, go]) => { const b = btn(text, go, on ? ".grow.armed" : ".grow"); b.setAttribute("aria-pressed", on); return b; }));
+
+let statTab = "stats";
+const statTabs = (now) => { statTab = now; return tabs(["Stats", now === "stats", () => toTab("stats")], ["Ledger", now === "ledger", () => toTab("ledger")], ["Past hands", now === "hands", () => toTab("hands")]); };
+function toTab(name) {
+  livePage = name === "ledger" ? drawLedger : null;
+  if (name === "ledger") drawLedger(); else send({ type: name });
+}
+function openStats() { page("Stats"); if (!$("menu").open) $("menu").showModal(); toTab(statTab); }
+function drawLedger() {
+  page("Stats", statTabs("ledger"),
+    el("table", {}, el("tr", {}, ["Player", "Bought", "Stack", "Net"].map((x) => el("th.dim", {}, x))),
+      v.ledger.rows.map((r) => el("tr", {}, el("td", {}, r.name), el("td", {}, num(r.bought)), el("td", {}, num(r.stack)), el("td" + (r.net > 0 ? ".up" : ""), {}, signed(r.net)))),
+      v.ledger.ghost > 0 && el("tr", {}, el("td", {}, "Ghost"), el("td"), el("td", {}, num(v.ledger.ghost)), el("td", {}, signed(v.ledger.ghost)))));
 }
 function drawHands(hands) {
-  page("Past hands", el("p.dim", {}, "Kept for 24 hours. You see your own cards and any that were shown."),
+  page("Stats", statTabs("hands"), el("p.dim", {}, "Kept for 24 hours. You see your own cards and any that were shown."),
     el("div.stack", {}, hands.map((x) => el("button.past", { type: "button", onclick: () => send({ type: "replay", no: x.no }) },
       el("div", {}, `#${x.no} ${GAMES[x.game]}`, el("div.dim", {}, x.won.map((w) => `${w.name} won ${num(w.n)}`).join(", "))),
       x.net !== null && el(x.net > 0 ? "div.up" : "div", {}, signed(x.net))))),
@@ -380,14 +410,15 @@ function drawStats(stats, lifetime = false) {
     for (const [g, s] of Object.entries(games)) if (statGame === "all" || g === statGame) for (const k in s) t[k] = (t[k] ?? 0) + s[k];
     return t;
   }).filter((t) => t.hands).sort((a, b) => (b.bb ?? 0) - (a.bb ?? 0));
-  const tab = (text, on, msg) => { const b = btn(text, () => send(msg), on ? ".grow.armed" : ".grow"); b.setAttribute("aria-pressed", on); return b; };
-  page("Stats", v.login && (isMember() ? el("div.row.tabs", {}, tab("This table", !lifetime, { type: "stats" }), tab("Lifetime", lifetime, { type: "stats", lifetime: true }))
-    : el("div.stack.tabs", {}, el("div.dim", {}, "Sign in to keep lifetime stats across tables."), signIn())), sel,
+  const scope = v.login && isMember() && el("select", { "aria-label": "Which hands", onchange: () => send({ type: "stats", lifetime: scope.value === "life" }) }, el("option", { value: "table" }, "This table"), el("option", { value: "life" }, "Lifetime"));
+  if (scope) scope.value = lifetime ? "life" : "table";
+  page("Stats", statTabs("stats"), el("div.row", {}, scope, sel),
     rows.length ? el("table", {}, el("tr", {}, ["Player", "Hands", "VPIP", "PFR", "AF", "Net BB"].map((x) => el("th.dim", {}, x))),
       rows.map((t) => el("tr", {}, el("td", {}, btn(t.name, () => drawPlayer(t, () => drawStats(stats, lifetime)), ".link")), el("td", {}, num(t.hands)), el("td", {}, pct(t.vpip, t.pre)), el("td", {}, pct(t.pfr, t.pre)), el("td", {}, factor(t)),
         el("td" + (t.bb > 0 ? ".up" : ""), {}, signed(round(t.bb)))))) : el("p", {}, "No hands yet."),
     rows.length > 0 && el("p.dim", {}, "Tap a player for everything else."),
     lifetime && el("p.dim", {}, "Only hands dealt while ranked play is on count here, for people signed in."),
+    v.login && !isMember() && el("div.stack", {}, el("div.dim", {}, "Sign in to keep lifetime stats across tables."), signIn()),
     lifetime && v.owner && btn("Clear all lifetime stats", () => confirm("Erase everyone's lifetime stats? This can't be undone.") && send({ type: "clearLifetime" })));
 }
 const round = (x = 0) => Math.round(x * 10) / 10;
@@ -419,42 +450,65 @@ function drawPlayer(t, back) {
     el("p.dim", {}, "Small counts swing a lot, so don't read much into a stat until it has plenty of chances behind it. Bomb pots have no preflop betting, so they only count toward the postflop stats that don't depend on it."));
 }
 
-function openMenu() { drawMenu(); if (!$("menu").open) $("menu").showModal(); }
-function drawMenu() {
-  if (replay) { replay = null; show(table); }
-  delete $("menu").dataset.page;
-  const m = $("menu"), me = v.seats.find((s) => s?.id === v.me), c = v.config, host = v.me === v.host;
+function drawYou() {
+  const me = v.seats.find((s) => s?.id === v.me), sw = (label, on, set) => el("label.f", {}, label, el("input", { type: "checkbox", checked: on, onchange: (e) => set(e.target.checked) }));
+  page("You", el("p.dim", {}, "Only changes things for you."), el("div.stack", {},
+    sw("Show amounts in big blinds", inBB(), (on) => { store("bb", on ? "1" : "0"); render(); }),
+    sw("Sounds", soundOn(), (on) => { store("sound", on ? "1" : "0"); if (on) { unlock(); setTimeout(() => play("card"), 100); } }),
+    me && v.config.straddle && sw("Straddle when under the gun", me.straddle, (on) => send({ type: "straddle", on })),
+    v.login && (isMember() ? el("div.row", {}, el("span.dim.grow", {}, "Signed in with Discord"), btn("Sign out", async () => { await fetch("/api/auth/logout", { method: "POST" }); location.reload(); }, ".text")) : signIn())));
+}
+
+/** Adding chips: pick an amount, up to the table's buy-in. */
+function openChips() {
+  const me = v.seats.find((s) => s?.id === v.me), host = v.me === v.host, max = me.room;
+  if (!max) return toast("You already have the full buy-in");
+  const box = el("input", { type: "number", inputMode: "numeric", min: 1, max, value: max, "aria-label": "Chips to add" }), range = el("input", { type: "range", min: 1, max, value: max, "aria-label": "Chips to add" });
+  const go = btn("", () => { send({ type: "buy", amount: n }); $("menu").close(); }, ".main");
+  let n;
+  const set = (x, from) => { n = Math.max(1, Math.min(max, Math.round(x) || 1)); range.value = n; if (from !== box) box.value = n; go.textContent = host ? `Add ${num(n)}` : `Ask the host for ${num(n)}`; };
+  range.oninput = () => set(+range.value); box.oninput = () => set(+box.value, box); box.onchange = () => set(n);
+  set(max);
+  open(() => page("Add chips", el("p.dim", {}, `Up to ${num(max)}, which brings you to the full buy-in. Chips arrive between hands.`), el("div.stack", {}, el("div.row", {}, el("div.grow", {}, range), box), go)));
+  livePage = null; // keep what they are typing
+}
+
+const openGroups = new Set(["Game"]);
+/** The rules in play, for everyone who can't change them. */
+function rules(c) {
+  return [c.game === "choice" ? "Dealer's choice" : GAMES[c.game], `Blinds ${num(c.sb)}/${num(c.bb)}, buy-in ${num(c.buyIn)}`, `${c.seconds} seconds to act${c.bank ? `, ${c.bank} in the time bank` : ""}`,
+    c.bomb && `Bomb pot every hand, ante ${num(c.ante)}`, c.straddle && "Straddles allowed", c.twice && "Run it twice offered", c.rabbit && "Rabbit hunting allowed", c.ghost && "Ghost is playing",
+    c.bounty > 0 && `2-7 bounty: ${num(c.bounty)} each`, c.nit > 0 && `Nit game: ${num(c.nit)} each`, c.members && "Discord sign-in needed to sit"].filter(Boolean);
+}
+function drawTable() {
+  const me = v.seats.find((s) => s?.id === v.me), c = v.config, host = v.me === v.host, close = (msg) => () => { send(msg); $("menu").close(); };
   const field = (label, key, type = "number") => {
-    const i = el("input", { type, disabled: !host });
+    const i = el("input", { type });
     type === "checkbox" ? (i.checked = c[key]) : (i.value = c[key], i.inputMode = "numeric");
     i.onchange = () => send({ type: "config", config: { [key]: type === "checkbox" ? i.checked : Number(i.value) } });
     return el("label.f", {}, label, i);
   };
-  const sel = el("select", { disabled: !host, onchange: () => send({ type: "config", config: { game: sel.value } }) },
-    [...Object.entries(GAMES), ["choice", "Dealer's choice"]].map(([k, n]) => el("option", { value: k }, n)));
+  const group = (name, ...kids) => el("details", { open: openGroups.has(name), ontoggle: (e) => (e.target.open ? openGroups.add(name) : openGroups.delete(name)) }, el("summary", {}, name), el("div.stack", {}, kids));
+  const sel = el("select", { onchange: () => send({ type: "config", config: { game: sel.value } }) }, [...Object.entries(GAMES), ["choice", "Dealer's choice"]].map(([k, n]) => el("option", { value: k }, n)));
   sel.value = c.game;
-  const hostOnline = v.seats.some((s) => s?.id === v.host && s.online), do_ = (msg) => () => { send(msg); m.close(); };
-  fill(m,
-    el("div.row", {}, el("strong.grow", {}, "Table"), btn("Close", () => m.close(), ".text")),
-    el("div.stack", {}, btn("Copy invite link", async () => { try { await navigator.clipboard.writeText(location.href); toast("Link copied"); } catch { toast("Copy it from the address bar"); } }),
-      me && el("div.row", {}, btn("Top up", do_({ type: "topUp" }), ".grow"), btn(me.out ? "I'm back" : "Sit out", do_({ type: "sitOut", out: !me.out }), ".grow"), btn("Leave seat", do_({ type: "leave" }), ".grow")),
-      me && c.straddle && el("label.f", {}, "Straddle when under the gun", el("input", { type: "checkbox", checked: me.straddle, onchange: (e) => send({ type: "straddle", on: e.target.checked }) })),
-      el("label.f", {}, "Show amounts in big blinds", el("input", { type: "checkbox", checked: inBB(), onchange: (e) => { store("bb", e.target.checked ? "1" : "0"); render(); } })),
-      el("div.row", {}, btn("Past hands", () => send({ type: "hands" }), ".grow"), btn("Stats", () => send({ type: "stats" }), ".grow")),
+  const hostOnline = v.seats.some((s) => s?.id === v.host && s.online);
+  page("Table",
+    el("div.stack.tabs", {},
+      host && btn(v.running ? "Pause after this hand" : "Start game", close({ type: "run", on: !v.running }), v.running ? "" : ".main"),
+      btn("Copy invite link", async () => { try { await navigator.clipboard.writeText(location.href); toast("Link copied"); } catch { toast("Copy it from the address bar"); } }),
+      me && el("div.row", {}, btn("Add chips", openChips, ".grow"), btn(me.out ? "I'm back" : "Sit out", close({ type: "sitOut", out: !me.out }), ".grow"), btn("Leave seat", close({ type: "leave" }), ".grow")),
+      !host && !hostOnline && btn("Host is gone, take over", close({ type: "takeHost" })),
       v.login && (v.owner ? el("label.f", {}, "Ranked: count hands for lifetime stats", el("input", { type: "checkbox", checked: v.ranked, onchange: (e) => send({ type: "ranked", on: e.target.checked }) }))
         : el("div.dim", {}, v.ranked ? "Ranked: hands count for lifetime stats" : "Casual: hands don't count for lifetime stats")),
-      v.approved.map((a) => el("div.row", {}, el("span.grow", {}, `${a.name} can watch all cards`), btn("Remove", () => send({ type: "allow", id: a.id, yes: false }), ".text"))),
-      el("label.f", {}, "Sounds", el("input", { type: "checkbox", checked: soundOn(), onchange: (e) => { store("sound", e.target.checked ? "1" : "0"); if (e.target.checked) { unlock(); setTimeout(() => play("card"), 100); } } })),
-      v.login && (isMember() ? el("div.row", {}, el("span.dim.grow", {}, "Signed in with Discord"), btn("Sign out", async () => { await fetch("/api/auth/logout", { method: "POST" }); location.reload(); }, ".text")) : signIn()),
-      host && btn(v.running ? "Pause after this hand" : "Start game", do_({ type: "run", on: !v.running })), !host && !hostOnline && btn("Host is gone, take over", do_({ type: "takeHost" }))),
-    el("h2", {}, "Ledger"),
-    el("table", {}, el("tr", {}, ["Player", "Bought", "Stack", "Net"].map((x) => el("th.dim", {}, x))),
-      v.ledger.rows.map((r) => el("tr", {}, el("td", {}, r.name), el("td", {}, num(r.bought)), el("td", {}, num(r.stack)), el("td" + (r.net > 0 ? ".up" : ""), {}, signed(r.net)))),
-      v.ledger.ghost > 0 && el("tr", {}, el("td", {}, "Ghost"), el("td"), el("td", {}, num(v.ledger.ghost)), el("td", {}, signed(v.ledger.ghost)))),
+      v.approved.map((a) => el("div.row", {}, el("span.grow", {}, `${a.name} can watch all cards`), btn("Remove", () => send({ type: "allow", id: a.id, yes: false }), ".text")))),
     v.watching.length ? el("p.dim", {}, "Watching: " + v.watching.join(", ")) : null,
-    el("h2", {}, host ? "Settings (from the next hand)" : "Settings (host only)"),
-    el("div.stack", {}, el("label.f", {}, "Game", sel), field("Small blind", "sb"), field("Big blind", "bb"), field("Buy-in", "buyIn"), field("Seconds to act", "seconds"), field("Time bank, extra seconds each", "bank"), field("Seconds to view a showdown", "pause"),
-      field("Bomb pot every hand", "bomb", "checkbox"), field("Bomb pot ante", "ante"), v.login && field("Only Discord sign-ins can sit", "members", "checkbox"), field("Allow straddles", "straddle", "checkbox"), field("Offer run it twice", "twice", "checkbox"), field("Ghost (not in pineapple or split)", "ghost", "checkbox"), field("2-7 bounty, 0 is off", "bounty"), field("Nit game payment, 0 is off", "nit")));
+    host ? [el("p.dim", {}, "Your settings as host. Changes start with the next hand."),
+      group("Game", el("label.f", {}, "Game", sel), field("Bomb pot every hand", "bomb", "checkbox"), field("Bomb pot ante", "ante"), field("Ghost (not in pineapple or split)", "ghost", "checkbox")),
+      group("Stakes", field("Small blind", "sb"), field("Big blind", "bb"), field("Buy-in, also the most you can rebuy to", "buyIn")),
+      group("Timing", field("Seconds to act", "seconds"), field("Time bank, extra seconds each", "bank"), field("Seconds to view a showdown", "pause")),
+      group("Extras", field("Allow straddles", "straddle", "checkbox"), field("Offer run it twice", "twice", "checkbox"), field("Allow rabbit hunting", "rabbit", "checkbox"), field("2-7 bounty, 0 is off", "bounty"), field("Nit game payment, 0 is off", "nit"),
+        v.login && field("Only Discord sign-ins can sit", "members", "checkbox"))]
+      : [el("h2", {}, "Rules, set by the host"), el("ul", {}, rules(c).map((x) => el("li", {}, x)))]);
 }
 
 function animate() {

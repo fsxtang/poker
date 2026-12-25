@@ -3,7 +3,7 @@
 import { isMember } from "./auth.ts";
 import { type Card, bestNow, describe, shuffled } from "./cards.ts";
 import { GAMES, type GameId, game, ghostAllowed } from "./games.ts";
-import { type Action, type Hand, type HandOptions, act, boardsOf, cardsFaceUp, defaultAction, legal, potTotal, runout, startHand } from "./hand.ts";
+import { type Action, type Hand, type HandOptions, act, boardsOf, cardsFaceUp, defaultAction, legal, potTotal, rabbitCards, runout, startHand } from "./hand.ts";
 import { type Saved, type Stats, addStats, record, replay } from "./history.ts";
 
 export interface Config {
@@ -17,10 +17,12 @@ export interface Config {
   bounty: number;      // 2-7 bounty per player, 0 = off
   nit: number;         // nit game payment per player, 0 = off
   ghost: boolean;
+  rabbit: boolean;     // let players see the cards that would have come after everyone folds
   twice: boolean;      // offer to run all-ins twice
   members: boolean;    // only people signed in with Discord can sit
 }
-export interface Seat { id: string; stack: number; out: boolean; topUp: boolean; leaving: boolean; straddle: boolean; bank: number }
+export interface Seat { id: string; stack: number; out: boolean; ask: number; add: number; leaving: boolean; straddle: boolean; bank: number }
+// `ask` = chips waiting for the host to approve, `add` = approved chips that arrive between hands.
 export interface Table {
   config: Config;
   host: string;
@@ -44,21 +46,29 @@ export interface Table {
   opening: HandOptions | null; // how the current hand started, for replays. Secret: holds the deck
   endedAt: number;     // when the last hand finished
   stats: Stats;
+  rabbit: Card[] | null; // cards shown after the hand by rabbit hunting
   notes: string[];     // side results of the last hand, e.g. nit game payouts
 }
 export type Command =
   | { type: "sit"; seat?: number } | { type: "leave" } | { type: "sitOut"; out: boolean }
-  | { type: "topUp" } | { type: "straddle"; on: boolean } | { type: "run"; on: boolean }
+  | { type: "buy"; amount: number } | { type: "approveBuy"; id: string; amount: number; yes: boolean } | { type: "rabbit" }
+  | { type: "straddle"; on: boolean } | { type: "run"; on: boolean }
   | { type: "config"; config: Partial<Config> } | { type: "choose"; game: GameId } | { type: "show" }
   | { type: "watch"; on: boolean } | { type: "allow"; id: string; yes: boolean }
   | { type: "act"; hand: number; step: number; action: Action };
 
-const CHOICE_MS = 20_000, RUNOUT_MS = 1_500, TWICE_MS = 12_000;
+const CHOICE_MS = 20_000, RUNOUT_MS = 2_000, TWICE_MS = 12_000;
 
 export const newTable = (): Table => ({
-  config: { game: "holdem", sb: 1, bb: 2, buyIn: 200, seconds: 30, bank: 60, pause: 7, bomb: false, ante: 4, straddle: false, bounty: 0, nit: 0, ghost: false, twice: true, members: false },
+  config: { game: "holdem", sb: 1, bb: 2, buyIn: 200, seconds: 30, bank: 60, pause: 7, bomb: false, ante: 4, straddle: false, bounty: 0, nit: 0, ghost: false, rabbit: true, twice: true, members: false },
   host: "", running: false, seats: Array(9).fill(null), people: {}, ghostStack: 0, button: -1,
-  handNo: 0, hand: null, phase: "idle", lastGame: "holdem", deadline: null, banking: null, nit: null, asked: [], approved: [], watching: [], ranked: false, handRanked: false, reported: 0, opening: null, endedAt: 0, stats: {}, notes: [],
+  handNo: 0, hand: null, phase: "idle", lastGame: "holdem", deadline: null, banking: null, nit: null, asked: [], approved: [], watching: [], ranked: false, handRanked: false, reported: 0, opening: null, rabbit: null, endedAt: 0, stats: {}, notes: [],
+});
+
+/** Fill in anything added since this table was saved. */
+export const upgrade = (t: Table): Table => ({
+  ...newTable(), ...t, config: { ...newTable().config, ...t.config },
+  seats: t.seats.map((s) => s && { ...s, ask: s.ask ?? 0, add: s.add ?? 0 }),
 });
 
 const seated = (t: Table) => t.seats.filter((s): s is Seat => !!s);
@@ -103,8 +113,10 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
       const free = t.seats.findIndex((s) => !s);
       const k = Number.isInteger(c.seat) && t.seats[c.seat!] === null ? c.seat! : free;
       if (k < 0) throw new Error("No free seats");
-      t.seats[k] = { id, stack: t.config.buyIn, out: false, topUp: false, leaving: false, straddle: false, bank: t.config.bank * 1000 };
-      t.people[id].bought += t.config.buyIn;
+      // The first buy-in is automatic. Coming back after leaving is a rebuy, so the host approves it.
+      const again = t.people[id].bought > 0 && id !== t.host, stack = again ? 0 : t.config.buyIn;
+      t.seats[k] = { id, stack, out: false, ask: again ? t.config.buyIn : 0, add: 0, leaving: false, straddle: false, bank: t.config.bank * 1000 };
+      t.people[id].bought += stack;
       stopWatching(t, id);
       break;
     }
@@ -114,7 +126,31 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
       if (inHand(t, id)) autoPlay(t, now); else removeLeavers(t);
       break;
     case "sitOut": if (seat) seat.out = !!c.out; break;
-    case "topUp": if (seat) { seat.topUp = true; seat.out = false; } break;
+    case "buy": {
+      if (!seat) throw new Error("Sit down first");
+      if (c.amount === 0) { seat.ask = seat.add = 0; break; } // changed their mind
+      const room = t.config.buyIn - chips(t, id);
+      if (room <= 0) throw new Error("You already have the full buy-in");
+      if (!Number.isInteger(c.amount) || c.amount < 1 || c.amount > room) throw new Error(`Choose 1 to ${room}`);
+      seat.out = false;
+      [seat.ask, seat.add] = id === t.host ? [0, c.amount] : [c.amount, 0];
+      break;
+    }
+    case "approveBuy": {
+      hostOnly();
+      const s = seatOf(t, c.id);
+      if (!s?.ask || s.ask !== c.amount) throw new Error("That request changed");
+      if (c.yes) s.add = s.ask;
+      s.ask = 0;
+      break;
+    }
+    case "rabbit": {
+      if (!t.config.rabbit) throw new Error("Rabbit hunting is off");
+      if (!canRabbit(t, id)) throw new Error("Nothing to see");
+      t.rabbit = rabbitCards(t.hand!);
+      if (t.deadline !== null) t.deadline = Math.max(t.deadline, now + 5_000);
+      break;
+    }
     case "straddle": if (seat) seat.straddle = !!c.on; break;
     case "run": hostOnly(); t.running = !!c.on; break;
     case "config": hostOnly(); t.config = validConfig({ ...t.config, ...c.config }); if (!t.config.nit) t.nit = null;
@@ -157,6 +193,9 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
   if (t.phase === "idle") begin(t, now, rnd);
 }
 
+const canRabbit = (t: Table, id: string | null) => t.config.rabbit && !t.rabbit && (t.phase === "between" || t.phase === "idle")
+  && !!t.hand?.players.some((p) => p.id === id) && rabbitCards(t.hand).length > 0;
+
 function stopWatching(t: Table, id: string) {
   for (const k of ["asked", "approved", "watching"] as const) t[k] = t[k].filter((x) => x !== id);
 }
@@ -172,7 +211,7 @@ function validConfig(c: Config): Config {
     game: c.game, bb, sb: int(c.sb, 1, bb, "Small blind"), buyIn: int(c.buyIn, bb, 1e9, "Buy-in"),
     seconds: int(c.seconds, 5, 300, "Timer"), bank: int(c.bank, 0, 600, "Time bank"), pause: int(c.pause, 1, 60, "Pause"), ante: int(c.ante, 1, 1e9, "Ante"),
     bounty: int(c.bounty, 0, 1e9, "Bounty"), nit: int(c.nit, 0, 1e9, "Nit payment"),
-    bomb: !!c.bomb, straddle: !!c.straddle, ghost: !!c.ghost, twice: !!c.twice, members: !!c.members,
+    bomb: !!c.bomb, straddle: !!c.straddle, ghost: !!c.ghost, rabbit: !!c.rabbit, twice: !!c.twice, members: !!c.members,
   };
 }
 
@@ -279,9 +318,9 @@ function removeLeavers(t: Table) {
 
 function begin(t: Table, now: number, rnd: (n: number) => number) {
   removeLeavers(t);
-  for (const s of seated(t)) if (s.topUp) {
-    const add = Math.max(0, t.config.buyIn - s.stack);
-    s.stack += add; t.people[s.id].bought += add; s.topUp = false;
+  for (const s of seated(t)) if (s.add) {
+    const add = Math.min(s.add, Math.max(0, t.config.buyIn - s.stack)); // they may have won since asking
+    s.stack += add; t.people[s.id].bought += add; s.add = 0;
   }
   const ready = (s: Seat | null) => !!s && s.stack > 0 && !s.out;
   if (!t.running || t.seats.filter(ready).length < 2) { t.phase = "idle"; t.deadline = null; return; }
@@ -304,7 +343,7 @@ function deal(t: Table, id: GameId, now: number, rnd: (n: number) => number) {
   t.hand = startHand(t.opening);
   t.watching = t.approved.filter((x) => !seatOf(t, x)); // never in the middle of a hand
   t.handRanked = t.ranked;
-  t.lastGame = id; t.handNo++; t.phase = "hand"; t.notes = [];
+  t.lastGame = id; t.handNo++; t.phase = "hand"; t.notes = []; t.rabbit = null;
   if (t.handNo % 20 === 0) for (const s of seated(t)) s.bank = c.bank * 1000;
   for (const p of ps) p.stack = 0; // chips live in the hand until it ends
   t.deadline = null;
@@ -389,12 +428,14 @@ export function view(t: Table, me: string | null, online: Set<string>, now: numb
     seats: t.seats.map((s) => s && {
       id: s.id, name: nameOf(t, s.id), stack: inHand(t, s.id) ? null : s.stack, out: s.out, leaving: s.leaving,
       online: online.has(s.id), nit: !!t.nit?.holding.includes(s.id),
-      ...(s.id === me ? { straddle: s.straddle, topUp: s.topUp, bank: s.bank } : {}),
+      ...(s.id === me ? { straddle: s.straddle, ask: s.ask, add: s.add, room: Math.max(0, t.config.buyIn - chips(t, s.id)), bank: s.bank } : {}),
     }),
     watching: [...online].filter((id) => t.people[id] && !seatOf(t, id)).map((id) => nameOf(t, id)),
     ranked: t.ranked, all, allCards: t.watching.map((id) => nameOf(t, id)),
     myWatch: !me ? null : t.watching.includes(me) ? "on" : t.approved.includes(me) ? "next" : t.asked.includes(me) ? "asked" : null,
     asked: me === t.host ? who(t.asked) : [], approved: me === t.host ? who(t.approved) : [],
+    buys: me === t.host ? seated(t).filter((s) => s.ask).map((s) => ({ id: s.id, name: nameOf(t, s.id), amount: s.ask })) : [],
+    rabbit: t.rabbit, canRabbit: canRabbit(t, me),
     ledger: ledger(t), notes: t.notes, banking: t.banking,
     left: t.deadline === null ? null : Math.max(0, t.deadline - now), // ms, so client clocks don't matter
   };

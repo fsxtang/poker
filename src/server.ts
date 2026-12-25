@@ -2,9 +2,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { type AuthEnv, type User, handleAuth, isMember, loginReady, memberId, userOf } from "./auth.ts";
 import { cryptoRnd } from "./cards.ts";
-import { type Saved, type Stats, addStats } from "./history.ts";
+import { RULES, type Saved, type Stats, addStats } from "./history.ts";
 import { type Delta, Leaderboard } from "./leaderboard.ts";
-import { type Command, type Table, adopt, command, join, joinMember, newTable, saveHand, tick, view, viewReplay, viewStats } from "./table.ts";
+import { type Command, type Table, adopt, command, join, joinMember, newTable, saveHand, tick, view, upgrade, viewReplay, viewStats } from "./table.ts";
 
 export { Leaderboard };
 interface Env extends AuthEnv { TABLES: DurableObjectNamespace<PokerTable>; LEADERBOARD: DurableObjectNamespace<Leaderboard> }
@@ -45,7 +45,7 @@ export class PokerTable extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       if (env.OWNER_DISCORD_ID) this.owner = await memberId(env.OWNER_DISCORD_ID.trim());
       this.t = await ctx.storage.get<Table>("table");
-      if (this.t) this.t = { ...newTable(), ...this.t, config: { ...newTable().config, ...this.t.config } }; // fill in fields added since it was saved
+      if (this.t) this.t = upgrade(this.t);
     });
   }
 
@@ -94,14 +94,14 @@ export class PokerTable extends DurableObject<Env> {
         this.purge(now);
         const hands = this.ctx.storage.sql.exec<{ no: number; data: string }>("SELECT no, data FROM hands ORDER BY no DESC").toArray().flatMap((r) => {
           const s: Saved = JSON.parse(r.data);
-          return s.options ? [{ no: r.no, game: s.options.game, net: s.net[id] ?? null,
+          return s.v === RULES ? [{ no: r.no, game: s.options.game, net: s.net[id] ?? null,
             won: Object.entries(s.won).map(([k, n]) => ({ name: k === "ghost" ? "Ghost" : s.names[k], n })) }] : [];
         });
         return ws.send(JSON.stringify({ hands }));
       }
       if (msg.type === "replay") {
         const [row] = this.ctx.storage.sql.exec<{ data: string }>("SELECT data FROM hands WHERE no = ?", Number(msg.no) || 0).toArray();
-        if (!row) throw new Error("That hand is gone");
+        if (!row || JSON.parse(row.data).v !== RULES) throw new Error("That hand is gone");
         return ws.send(JSON.stringify({ replay: { no: msg.no, frames: viewReplay(JSON.parse(row.data), id) } }));
       }
       if (msg.type === "name") join(t, id, msg.name);

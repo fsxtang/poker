@@ -3,7 +3,9 @@ import { type GameId } from "./games.ts";
 import { type Action, type Hand, type HandOptions, act, runout, startHand } from "./hand.ts";
 
 /** Enough to play the hand again exactly. Holds the deck, so it must never leave the server as is. */
+export const RULES = 2; // raise this when a rule change would make old hands replay differently
 export interface Saved {
+  v: number;
   options: HandOptions;
   actions: { id: string; action: Action }[];
   names: Record<string, string>;
@@ -26,7 +28,7 @@ export function record(h: Hand, options: HandOptions, names: Record<string, stri
   });
   const won: Record<string, number> = {};
   for (const w of [...h.result!.pots.flatMap((p) => p.wins), ...h.result!.ghostPaid]) won[w.id] = (won[w.id] ?? 0) + w.amount;
-  return { options, actions, names, shown: h.result!.shown, won, net: Object.fromEntries(h.players.map((p) => [p.id, p.stack - p.start])) };
+  return { v: RULES, options, actions, names, shown: h.result!.shown, won, net: Object.fromEntries(h.players.map((p) => [p.id, p.stack - p.start])) };
 }
 
 /** Every state of the hand, one per action or street. */

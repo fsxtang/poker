@@ -47,9 +47,10 @@ export interface Hand {
   bounty: number;
   bomb: boolean;
   deck: Card[];
-  community: Card[];
+  community: Card[]; // NONE marks a card not dealt yet, while boards run out one at a time
   second: Card[] | null; // the other board when an all-in is run twice
   offerTwice: boolean;
+  queue: { second: boolean; slots: number[] }[] | null; // all-in cards still to come, one step at a time
   ghost: { hole: Card[]; stack: number } | null;
   log: { id: string; street: number; type: string; amount?: number; card?: Card; yes?: boolean; capped?: boolean; hands?: Card[][]; keep?: number[] }[];
   result: Result | null;
@@ -70,6 +71,7 @@ export interface HandOptions {
 }
 
 export const GHOST = "ghost";
+export const NONE = -1;
 const live = (h: Hand) => h.players.filter((p) => !p.folded);
 const able = (h: Hand) => h.players.filter((p) => !p.folded && p.stack > 0);
 /** How many hands a player still has in: always 1 except in split games. */
@@ -88,7 +90,7 @@ export function startHand(o: HandOptions): Hand {
   const h: Hand = {
     game: o.game, phase: "bet", street: 0, button: o.button, toAct: -1,
     currentBet: 0, minRaise: o.bb, bb: o.bb, bounty: o.bounty ?? 0,
-    bomb: g.alwaysBomb || !!o.bomb, community: [], second: null, offerTwice: !!o.twice, log: [], result: null, deck,
+    bomb: g.alwaysBomb || !!o.bomb, community: [], second: null, offerTwice: !!o.twice, queue: null, log: [], result: null, deck,
     players: o.players.map((p) => ({
       id: p.id, start: p.stack, stack: p.stack, hole: deck.splice(0, dealt),
       split: g.split ? Array.from({ length: dealt / 2 }, () => ({ cards: [], total: 0, folded: false })) : null,
@@ -199,9 +201,25 @@ function dealOrPause(h: Hand) {
       h.offerTwice = false; // only ask once
       h.phase = "twice";
       for (const p of live(h)) p.mustDiscard = true;
-    } else h.phase = "runout"; // no more betting: caller paces it with runout()
+    } else startRunout(h);
   }
   else dealStreet(h);
+}
+
+/** No more betting: the caller paces the rest with runout(). With two boards, the first is finished before the second. */
+function startRunout(h: Hand) {
+  h.phase = "runout";
+  const g = game(h.game);
+  if (!h.second && g.boards.length === 1) return; // one board: street by street, since discards may come between
+  let next = 0;
+  const streets = g.deal.map((n) => Array.from({ length: n }, () => next++)).slice(h.street);
+  if (h.second) h.queue = [false, true].flatMap((second) => streets.map((slots) => ({ second, slots })));
+  else {
+    while (h.community.length < next) h.community.push(NONE);
+    const taken = new Set<number>();
+    h.queue = g.boards.flatMap((b) => streets.map((s) => s.filter((k) => b.includes(k) && !taken.has(k) && taken.add(k))))
+      .filter((s) => s.length).map((slots) => ({ second: false, slots }));
+  }
 }
 
 function dealStreet(h: Hand) {
@@ -209,19 +227,29 @@ function dealStreet(h: Hand) {
   h.community.push(...h.deck.splice(0, n));
   h.second?.push(...h.deck.splice(0, n));
   h.street++;
-  if (able(h).length <= 1) nextStreet(h);
+  if (able(h).length <= 1) {
+    if (isLastStreet(h)) h.queue = []; // let everyone see the last card before the result
+    else nextStreet(h);
+  }
   else continueBetting(h, h.button);
 }
 
-/** Deal the next street of an all-in hand. */
+/** The next step of an all-in: one street on one board, then the result. */
 export function runout(h: Hand) {
   if (h.phase !== "runout") throw new Error("Not running out");
+  if (h.queue) {
+    const step = h.queue.shift();
+    if (!step) return finish(h);
+    h.street = 3;
+    for (const k of step.slots) (step.second ? h.second! : h.community)[k] = h.deck.shift()!;
+    return;
+  }
   dealStreet(h);
 }
 
 /** All-in hands are face up once no secret decisions are left. */
 export const cardsFaceUp = (h: Hand) =>
-  h.phase === "runout" && !game(h.game).discardBefore.some((s) => s > h.street);
+  h.phase === "runout" && !!(h.queue || !game(h.game).discardBefore.some((s) => s > h.street));
 
 export interface Legal { check: boolean; call: number; raise: { min: number; max: number } | null }
 
@@ -256,7 +284,7 @@ export function act(h: Hand, id: string, a: Action) {
     if (a.yes && h.players.some((q) => q.mustDiscard)) return; // still waiting for someone
     if (a.yes) h.second = [...h.community];
     for (const q of h.players) q.mustDiscard = false; // one no settles it
-    h.phase = "runout";
+    startRunout(h);
     return;
   }
   if (a.type === "pair") {
@@ -338,7 +366,16 @@ export function defaultAction(h: Hand, id: string): Action {
 export function boardsOf(h: Pick<Hand, "game" | "community" | "second">): Card[][] {
   if (h.second) return [h.community, h.second];
   if (game(h.game).redRiver) return [h.community];
-  return game(h.game).boards.map((b) => b.filter((k) => k < h.community.length).map((k) => h.community[k]));
+  return game(h.game).boards.map((b) => b.map((k) => h.community[k] ?? NONE).filter((c) => c !== NONE));
+}
+
+/** The cards that would have come if the hand had not ended early. */
+export function rabbitCards(h: Hand): Card[] {
+  if (h.phase !== "done" || h.result!.showdown) return [];
+  const g = game(h.game), all = [...h.community], full = g.deal.reduce((a, b) => a + b);
+  let k = 0;
+  while (all.length < full || (g.redRiver && [1, 2].includes(suit(all.at(-1)!)))) all.push(h.deck[k++]);
+  return all.slice(h.community.length);
 }
 
 function finish(h: Hand) {
@@ -369,6 +406,7 @@ function finish(h: Hand) {
   };
   const jackpot = h.ghost?.stack ?? 0; // the stack at stake is what the ghost had before this hand
 
+  const takers = new Set<string>(); // everyone who won any part of a contested pot
   for (const pot of pots) {
     const wins: Win[] = [];
     if (new Set(pot.eligible.map((i) => all[i].who)).size === 1) pay(pot.eligible[0], pot.amount, 0, "", wins); // nobody left to contest it
@@ -376,6 +414,8 @@ function finish(h: Hand) {
       const { top, who } = best(pot.eligible, b);
       const g = ghostScores ? ghostScores[b] : -1;
       const players = g > top ? [] : who;
+      for (const i of players) takers.add(h.players[all[i].who].id);
+      if (g >= top) takers.add(GHOST);
       const parts = split(share, players.length + (g >= top ? 1 : 0));
       players.forEach((i, k) => pay(i, parts[k], b, category(top), wins));
       if (g >= top) {
@@ -387,13 +427,12 @@ function finish(h: Hand) {
     r.pots.push({ amount: pot.amount, wins });
   }
 
-  if (ghostScores && jackpot)
-    split(jackpot, boards.length).forEach((share, b) => {
-      const { top, who } = best(all.flatMap((e, i) => (e.folded ? [] : [i])), b);
-      if (top <= ghostScores[b]) return; // a tie does not beat the ghost
-      h.ghost!.stack -= share;
-      split(share, who.length).forEach((x, k) => pay(who[k], x, b, category(top), r.ghostPaid));
-    });
+  // The ghost's stack goes only to someone who scoops: every board of every contested pot, no ties.
+  if (jackpot && takers.size === 1 && !takers.has(GHOST)) {
+    const w = h.players.find((p) => takers.has(p.id))!;
+    h.ghost!.stack -= jackpot; w.stack += jackpot;
+    r.ghostPaid.push({ board: 0, id: w.id, amount: jackpot, hand: "" });
+  }
 
   // 2-7 bounty: two-card games only, sole winner of the main pot.
   const ids = new Set(r.pots[0]?.wins.map((w) => w.id));

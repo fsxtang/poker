@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GAMES, type GameId } from "../src/games.ts";
 import { type Hand, cardsFaceUp } from "../src/hand.ts";
-import { type Command, type Table, adopt, joinMember, command, join, ledger, newTable, saveHand, tick, view, viewReplay } from "../src/table.ts";
+import { type Command, type Table, adopt, joinMember, command, join, ledger, newTable, saveHand, tick, upgrade, view, viewReplay } from "../src/table.ts";
 
 const seeded = (seed: number) => (n: number) => {
   seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
@@ -31,7 +31,7 @@ function reshuffleHidden(t: Table, me: string | null, rnd: (n: number) => number
 
 test("random sessions: ledger always sums to zero and views never depend on hidden cards", (tt) => {
   const rnd = seeded(7), ids = Array.from({ length: 11 }, (_, i) => `id${i}`);
-  let hands = 0, compared = 0, replayed = 0, nit = 0, played = new Set<string>();
+  let hands = 0, compared = 0, replayed = 0, rabbits = 0, nit = 0, played = new Set<string>();
   for (let session = 0; session < 40; session++) {
     let t = newTable(), now = 0;
     const online = new Set(ids);
@@ -44,8 +44,9 @@ test("random sessions: ledger always sums to zero and views never depend on hidd
       const id = ids[rnd(ids.length)], x = rnd(100), games = Object.keys(GAMES) as GameId[];
       if (x < 6) go(id, { type: "sit" });
       else if (x < 7) go(id, { type: "leave" });
-      else if (x < 11) go(id, { type: "topUp" });
+      else if (x < 11) { const s = t.seats.find((y) => y?.id === id); go(id, { type: "buy", amount: 1 + rnd(60) }); if (rnd(4)) go(t.host, { type: "approveBuy", id, amount: s?.ask ?? 0, yes: rnd(5) > 0 }); if (!rnd(3)) go(id, { type: "rabbit" }); }
       else if (x < 13) go(id, { type: "sitOut", out: rnd(3) === 0 });
+      else if (x < 14 && t.phase === "between" && rnd(2)) go(t.hand!.players[0].id, { type: "rabbit" });
       else if (x < 14) go(t.hand?.players[rnd(t.hand.players.length)].id ?? id, { type: "show" });
       else if (x < 15) go(id, { type: "straddle", on: true });
       else if (x < 17) go(t.host, { type: "config", config: { game: rnd(3) ? games[rnd(games.length)] : "choice" } });
@@ -68,6 +69,7 @@ test("random sessions: ledger always sums to zero and views never depend on hidd
       const l = ledger(t);
       assert.equal(l.rows.reduce((s, r) => s + r.net, 0) + l.ghost, 0, "ledger sums to zero");
       for (const s of t.seats) if (s) assert.ok(s.stack >= 0 && Number.isInteger(s.stack));
+      if (t.rabbit) rabbits++;
       if (t.notes.length) nit++;
       const saved = saveHand(t);
       if (saved && t.phase === "between") for (const me of [null, ids[rnd(11)]]) {
@@ -87,7 +89,7 @@ test("random sessions: ledger always sums to zero and views never depend on hidd
     hands += t.handNo;
   }
   tt.diagnostic(`${hands} hands, ${compared} views compared, ${replayed} replays checked, nit payouts seen ${nit}, games ${[...played]}`);
-  assert.ok(hands > 800 && nit > 20 && played.size === 8);
+  assert.ok(hands > 800 && nit > 20 && rabbits > 20 && played.size === 8);
 });
 
 const setup = (n: number, config: object = {}) => {
@@ -228,4 +230,54 @@ test("a hand is ranked or not when it is dealt; switching midway changes the nex
   next(); assert.equal(t.handRanked, true);
   t.ranked = false; assert.equal(t.handRanked, true);
   next(); assert.equal(t.handRanked, false);
+});
+test("rebuys: chosen amount, capped at the buy-in, approved by the host, arrive between hands", () => {
+  const { t, rnd } = setup(3);
+  const go = (id: string, c: Command) => command(t, id, c, 0, rnd), seat = (id: string) => t.seats.find((s) => s?.id === id)!;
+  assert.throws(() => go("p1", { type: "buy", amount: 10 }), /full buy-in/);
+  while (t.phase === "hand") { const h = t.hand!; go(h.players[h.toAct].id, { type: "act", hand: 1, step: h.log.length, action: { type: "fold" } }); }
+  const loser = t.seats.find((s) => s && s.id !== t.host && s.stack < 200)!.id;
+  seat(loser).stack -= 100; t.people[loser].bought -= 100; // pretend a bigger loss
+  const room = 200 - seat(loser).stack;
+  for (const amount of [room + 1, -5, 1.5]) assert.throws(() => go(loser, { type: "buy", amount }));
+  go(loser, { type: "buy", amount: 50 });
+  assert.equal(view(t, "p0", new Set(), 0).buys[0].amount, 50); assert.deepEqual(view(t, loser, new Set(), 0).buys, []);
+  assert.throws(() => go(loser, { type: "approveBuy", id: loser, amount: 50, yes: true }), /host/);
+  const before = seat(loser).stack;
+  go(loser, { type: "buy", amount: 60 });
+  assert.throws(() => go("p0", { type: "approveBuy", id: loser, amount: 50, yes: true }), /changed/);
+  go("p0", { type: "approveBuy", id: loser, amount: 60, yes: true });
+  assert.equal(seat(loser).stack, before, "not until the next hand");
+  tick(t, t.deadline!, rnd);
+  assert.equal(ledger(t).rows.reduce((a, r) => a + r.net, 0), 0);
+  const p = t.hand!.players.find((x) => x.id === loser)!;
+  assert.equal(p.stack + p.total, before + 60);
+});
+test("leaving and coming back is a rebuy, not a free refill", () => {
+  const { t, rnd } = setup(3);
+  command(t, "p1", { type: "leave" }, 0, rnd);
+  while (t.phase === "hand") tick(t, t.deadline!, rnd);
+  tick(t, t.deadline!, rnd);
+  command(t, "p1", { type: "sit" }, 0, rnd);
+  const s = t.seats.find((x) => x?.id === "p1")!;
+  assert.deepEqual([s.stack, s.ask], [0, 200]);
+});
+test("rabbit hunting: only after folds, only for people in the hand, and the host can turn it off", () => {
+  const { t, rnd } = setup(3);
+  const go = (id: string, c: Command) => command(t, id, c, 0, rnd);
+  join(t, "x", "Watcher");
+  assert.throws(() => go("p0", { type: "rabbit" }));
+  while (t.phase === "hand") { const h = t.hand!; go(h.players[h.toAct].id, { type: "act", hand: 1, step: h.log.length, action: { type: "fold" } }); }
+  assert.throws(() => go("x", { type: "rabbit" }));
+  go("p0", { type: "config", config: { rabbit: false } }); assert.throws(() => go("p0", { type: "rabbit" }), /off/);
+  go("p0", { type: "config", config: { rabbit: true } }); go("p0", { type: "rabbit" });
+  assert.equal(view(t, "x", new Set(), 0).rabbit!.length, 5);
+  tick(t, t.deadline!, rnd); assert.equal(t.rabbit, null);
+});
+test("a table saved by the previous version loads", () => {
+  const { t } = setup(3), old = JSON.parse(JSON.stringify(t));
+  delete old.config.rabbit; delete old.rabbit;
+  for (const s of old.seats) if (s) { delete s.ask; delete s.add; s.topUp = false; }
+  const u = upgrade(old);
+  assert.equal(u.config.rabbit, true); assert.deepEqual([u.seats[0]!.ask, u.seats[0]!.add], [0, 0]);
 });

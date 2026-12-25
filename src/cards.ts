@@ -102,20 +102,18 @@ export function bestNow(hole: Card[], board: Card[], omaha: boolean): number {
   return Math.max(...pairsOf(hole).flatMap((h) => boards.map((b) => evaluate([...h, ...b]))));
 }
 
-const NAMES = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "jack", "queen", "king", "ace"];
+const NAMES = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
 export function describe(score: number): string {
   const [a, b] = [16, 12].map((k) => NAMES[(score >> k) & 15]);
-  const many = (n: string) => (n === "six" ? "sixes" : n + "s");
-  const cap = (n: string) => n[0].toUpperCase() + n.slice(1);
   switch (score >> 20) {
-    case 8: return a === "ace" ? "Royal flush" : `Straight flush, ${a} high`;
-    case 7: return `Four ${many(a)}`;
-    case 6: return `Full house, ${many(a)} over ${many(b)}`;
+    case 8: return a === "A" ? "Royal flush" : `Straight flush, ${a} high`;
+    case 7: return `Four ${a}s`;
+    case 6: return `Full house, ${a}s over ${b}s`;
     case 5: return `Flush, ${a} high`;
     case 4: return `Straight, ${a} high`;
-    case 3: return `Three ${many(a)}`;
-    case 2: return `Two pair, ${many(a)} and ${many(b)}`;
-    case 1: return `Pair of ${many(a)}`;
-    default: return `${cap(a)} high`;
+    case 3: return `Three ${a}s`;
+    case 2: return `Two pair, ${a}s and ${b}s`;
+    case 1: return `Pair of ${a}s`;
+    default: return `${a} high`;
   }
 }
