@@ -2,6 +2,8 @@
   "name": "poker",
   "main": "src/server.ts",
   "compatibility_date": "2026-12-01",
+  // Turns the practice bots into one JavaScript file for the page. Runs by itself on dev and deploy.
+  "build": { "command": "npm run build", "watch_dir": "src" },
   "assets": {
     "directory": "public",
     "not_found_handling": "single-page-application",

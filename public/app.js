@@ -15,6 +15,7 @@ function toast(s) { $("toast").textContent = s; $("toast").className = "on"; cle
 
 const GAMES = { holdem: "Hold'em", redriver: "Red river", plo: "PLO", plo2: "PLO double board", plocross: "PLO cross", pine3: "Pineapple (3 card)", pine5: "Pineapple (5 card)", split6: "Six-card split" };
 const tableId = location.pathname.match(/^\/t\/([0-9a-f]{24})$/)?.[1];
+const Practice = location.pathname === "/practice" ? (await import("/practice.js")).Practice : null; // bots, all in this browser
 let token = store("token");
 if (!token) { token = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join(""); store("token", token); }
 
@@ -22,7 +23,7 @@ let ws, v, table, replay = null, pairing = null, keep = null, received = 0, retr
 const send = (m) => (ws?.readyState === 1 ? ws.send(JSON.stringify(m)) : toast("Reconnecting"));
 
 function connect() {
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/table/${tableId}`);
+  ws = Practice ? new Practice(store) : new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/table/${tableId}`);
   ws.onopen = () => { live = true; retry = 0; ws.send(JSON.stringify({ type: "hello", token })); };
   ws.onmessage = (e) => {
     if (e.data === "pong") { alive = true; return; }
@@ -30,6 +31,7 @@ function connect() {
     if (m.gone) { gone = true; return $("app").replaceChildren(el("div.start", {}, el("h1", {}, "This table doesn't exist"), el("a", { href: "/" }, "Start a new one"))); }
     if (m.error) return toast(m.error);
     if (m.hands || m.stats) return $("menu").open && (m.hands ? drawHands(m.hands) : drawStats(m.stats, m.lifetime));
+    if (m.reveal) return drawReveal(m.reveal);
     if (m.replay) { $("menu").close(); replay = { ...m.replay, i: 0, odds: new Map() }; return show(replayView()); }
     table = m; received = performance.now();
     if (replay) { // keep watching, but don't let them miss their turn
@@ -391,7 +393,7 @@ function drawLedger() {
       v.ledger.ghost > 0 && el("tr", {}, el("td", {}, "Ghost"), el("td"), el("td", {}, num(v.ledger.ghost)), el("td", {}, signed(v.ledger.ghost)))));
 }
 function drawHands(hands) {
-  page("Stats", statTabs("hands"), el("p.dim", {}, "Kept for 24 hours. You see your own cards and any that were shown."),
+  page("Stats", statTabs("hands"), el("p.dim", {}, (v.practice ? "Kept until you close the page." : "Kept for 24 hours.") + " You see your own cards and any that were shown."),
     el("div.stack", {}, hands.map((x) => el("button.past", { type: "button", onclick: () => send({ type: "replay", no: x.no }) },
       el("div", {}, `#${x.no} ${GAMES[x.game]}`, el("div.dim", {}, x.won.map((w) => `${w.name} won ${num(w.n)}`).join(", "))),
       x.net !== null && el(x.net > 0 ? "div.up" : "div", {}, signed(x.net))))),
@@ -491,6 +493,10 @@ function drawTable() {
   const group = (name, ...kids) => el("details", { open: openGroups.has(name), ontoggle: (e) => (e.target.open ? openGroups.add(name) : openGroups.delete(name)) }, el("summary", {}, name), el("div.stack", {}, kids));
   const sel = el("select", { onchange: () => send({ type: "config", config: { game: sel.value } }) }, [...Object.entries(GAMES), ["choice", "Dealer's choice"]].map(([k, n]) => el("option", { value: k }, n)));
   sel.value = c.game;
+  if (v.practice) return page("Practice", el("div.stack.tabs", {},
+    el("p.dim", {}, "Everyone else is a bot. Each one keeps the same style all session, and you find out what it was when you finish."),
+    btn(v.running ? "Pause after this hand" : "Keep playing", close({ type: "run", on: !v.running })), btn("Add chips", openChips),
+    btn("Finish and see who was who", () => send({ type: "finish" }), ".main")));
   const hostOnline = v.seats.some((s) => s?.id === v.host && s.online);
   page("Table",
     el("div.stack.tabs", {},
@@ -511,6 +517,16 @@ function drawTable() {
       : [el("h2", {}, "Rules, set by the host"), el("ul", {}, rules(c).map((x) => el("li", {}, x)))]);
 }
 
+/** The end of a practice session: what each bot was really doing. */
+function drawReveal(bots) {
+  gone = true;
+  if ($("menu").open) $("menu").close();
+  const net = (name) => v.ledger.rows.find((r) => r.name === name)?.net ?? 0;
+  fill($("app"), el("div.start", {}, el("h1", {}, "Who was who"), el("div", {}, `You finished ${signed(net("You"))} over ${num(v.handNo)} hands.`),
+    bots.map((b) => el("div", {}, el("div.row", {}, el("strong.grow", {}, `${b.name}: ${b.label}`), el("span", {}, signed(net(b.name)))), el("div.dim", {}, b.about))),
+    btn("New table", () => location.reload(), ".main"), el("a.button", { href: "/" }, "Home")));
+}
+
 function animate() {
   if (v?.left != null) {
     const ms = Math.max(0, v.left - (performance.now() - received)), full = (v.banking ? v.config.bank : v.hand?.phase === "twice" ? Math.min(12, v.config.seconds) : v.config.seconds) * 1000;
@@ -521,7 +537,7 @@ function animate() {
 }
 
 if (new URLSearchParams(location.search).get("login") === "failed") { toast("Discord sign-in didn't work. Try again."); history.replaceState(null, "", location.pathname); }
-if (tableId) { connect(); animate(); }
+if (tableId || Practice) { connect(); animate(); }
 else home();
 async function home() {
   const me = await fetch("/api/me").then((r) => r.json()).catch(() => ({ login: false }));
@@ -531,5 +547,6 @@ async function home() {
   }, ".main");
   fill($("app"), el("div.start", {}, el("h1", {}, "Poker with friends"),
     me.login && !me.name ? [el("a.button", { href: "/api/auth/login" }, "Sign in with Discord to make a table"), el("div.dim", {}, "Joining a friend? Open the link they sent you. No sign-in needed.")] : make,
+    el("a.button", { href: "/practice" }, "Practice 1/2 against bots"),
     me.name && el("div.dim", {}, `Signed in as ${me.name}`), el("div.dim", {}, "Play money only. Chips have no value.")));
 }

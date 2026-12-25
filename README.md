@@ -37,6 +37,8 @@ Without this, everyone plays as a guest. With it, only signed-in people can crea
 | `src/hand.ts` | One hand, start to finish |
 | `src/table.ts` | Seats, ledger, timers, nit game, and `view()`, which decides what each player may see |
 | `src/history.ts` | 24-hour replays and running stats |
+| `src/bots.ts` | Practice opponents. Tune how each type plays here. |
+| `src/practice.ts` | Practice mode. Runs in the browser and stands in for the server |
 | `src/server.ts` | Cloudflare Worker and one Durable Object per table |
 | `src/auth.ts` | Discord sign-in and the signed session cookie |
 | `src/leaderboard.ts` | Lifetime stats for signed-in players |

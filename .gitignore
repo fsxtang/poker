@@ -1,4 +1,5 @@
 node_modules
+public/practice.js
 .wrangler
 .dev.vars
 .env
