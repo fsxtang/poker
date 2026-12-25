@@ -18,8 +18,13 @@ button.text { border: 0; padding: 0; min-height: 32px; color: var(--dim); }
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .start { margin: auto 0; display: grid; gap: 12px; } .start h1 { font-size: 20px; font-weight: 600; margin: 0; }
 
-.seats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.seat { border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; min-height: 84px; min-width: 0; position: relative; overflow: hidden; }
+/* The table: opponents around an oval, the board in the middle, and you below it */
+.ring { flex: 1; position: relative; display: grid; grid-template: auto 1fr / auto minmax(0, 1fr) auto; gap: 8px; }
+.felt { position: absolute; inset: 46px 40px 6px; border: 1px solid var(--line); border-radius: 130px; }
+.top { grid-column: 1 / -1; display: flex; justify-content: center; align-items: flex-start; gap: 8px; }
+.top .seat { flex: 0 1 112px; } .top .seat:nth-child(2):nth-last-child(2) { margin-bottom: 14px; } .top .seat:first-child:nth-last-child(3), .top .seat:last-child:nth-child(3) { margin-top: 14px; }
+.side { width: 86px; display: flex; flex-direction: column; justify-content: space-evenly; gap: 8px; } .side:empty { width: 0; }
+.seat { border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; min-height: 84px; min-width: 0; position: relative; overflow: hidden; background: var(--bg); }
 .seat.away, .seat.fold > :not(.tossed) { opacity: .45; } .seat.turn, .me.turn { border-color: var(--go); }
 .seat .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
@@ -32,16 +37,15 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 .seat .cards { margin-top: 3px; } .seat .card { width: 19px; height: 27px; font-size: 11px; border-radius: 3px; } .seat .cards.many { gap: 1px; } .seat .many .card { width: 17px; }
 .me .card { width: 50px; height: 68px; font-size: 23px; } .me .card.pick { transform: translateY(-8px); border-color: var(--go); }
 
-.board { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; min-height: 170px; }
+.board { position: relative; container-type: inline-size; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 10px; min-height: 170px; }
 .pot { font-size: 18px; font-weight: 600; } .lines { text-align: center; min-height: 20px; }
-.board > .cards .card { width: 54px; height: 74px; font-size: 25px; }
-.plus { display: grid; grid-template: repeat(5, 44px) / repeat(5, 40px); gap: 3px; }
-.plus .card { width: 40px; height: 44px; }
+.board > .cards .card { width: min(54px, 20cqw - 3px); height: auto; aspect-ratio: 54 / 74; font-size: min(25px, 9cqw); }
+.plus { display: grid; grid-template: repeat(5, 44px) / repeat(5, min(40px, 20cqw - 3px)); gap: 3px; }
+.plus .card { width: auto; height: 44px; }
 main:has(.plus) { gap: 10px; }
-.board:has(.plus) { position: relative; }
 .board:has(.plus) .pot { position: absolute; top: 0; left: 20%; }
 .made { margin-top: 6px; }
-.board.two > .cards .card { width: 48px; height: 62px; font-size: 22px; }
+.board.two > .cards .card { width: min(48px, 20cqw - 3px); aspect-ratio: 48 / 62; font-size: min(22px, 9cqw); }
 main:has(.two) { gap: 10px; } main:has(.two) .actions:empty { min-height: 0; padding: 0; }
 
 /* Showdown: opponents' cards grow so they can be read */
@@ -90,3 +94,13 @@ dialog::backdrop { background: rgb(0 0 0 / .35); } dialog h2 { font-size: 14px; 
 label.f { display: flex; justify-content: space-between; align-items: center; gap: 12px; } label.f input[type=number] { width: 110px; } label.f input[type=checkbox] { width: 20px; min-height: 20px; accent-color: var(--go); }
 table { width: 100%; border-collapse: collapse; } td, th { text-align: right; padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400; } td:first-child, th:first-child { text-align: left; }
 #toast { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .15s; } #toast.on { opacity: 1; }
+@media (max-width: 599px) { /* phones: side seats are narrow, so their cards tuck in */
+  .side .seat { padding: 6px; } .side .seat .many .card, .side .seat:has(.made) .many .card { width: 16px; font-size: 10px; }
+  .side .tossed > span { display: none; }
+  .side .hand { flex-wrap: wrap; gap: 0 5px; }
+}
+@media (min-width: 600px) {
+  main { max-width: 720px; } .side { width: 128px; } .top .seat { flex-basis: 136px; } .felt { inset: 46px 62px 6px; border-radius: 180px; }
+  .side:nth-child(3) > :nth-child(n + 2):last-child, .side:nth-child(3) > :first-child:not(:last-child) { transform: translateX(16px); }
+  .side:last-child > :nth-child(n + 2):last-child, .side:last-child > :first-child:not(:last-child) { transform: translateX(-16px); }
+}

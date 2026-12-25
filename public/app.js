@@ -29,7 +29,7 @@ function connect() {
     if (e.data === "pong") { alive = true; return; }
     const m = JSON.parse(e.data);
     if (m.gone) { gone = true; return $("app").replaceChildren(el("div.start", {}, el("h1", {}, "This table doesn't exist"), el("a", { href: "/" }, "Start a new one"))); }
-    if (m.error) return toast(m.error);
+    if (m.error || m.note) return toast(m.error ?? m.note);
     if (m.hands || m.stats) return $("menu").open && (m.hands ? drawHands(m.hands) : drawStats(m.stats, m.lifetime));
     if (m.reveal) return drawReveal(m.reveal);
     if (m.replay) { $("menu").close(); replay = { ...m.replay, i: 0, odds: new Map() }; return show(replayView()); }
@@ -173,10 +173,10 @@ function boards(h) {
   const rows = h.game === "plo2" ? [[0, 1, 2, 6, 8], [3, 4, 5, 7, 9]] : [[0, 1, 2, 3, 4]];
   if (h.twice) return h.boards.map((b) => el("div.cards", {}, [0, 1, 2, 3, 4].map((i) => at(i, b))));
   if (h.game === "redriver") { // cards shrink so every river stays on one line
-    const n = Math.max(5, all.length), w = Math.min(54, Math.floor(345 / n) - 3);
+    const n = Math.max(5, all.length), w = `min(54px, 100cqw / ${n} - 3px)`;
     return el("div.cards", {}, Array.from({ length: n }, (_, i) => {
       const c = at(i);
-      Object.assign(c.style, { width: w + "px", height: w * 1.37 + "px", fontSize: w * .46 + "px" });
+      Object.assign(c.style, { width: `calc(${w})`, height: `calc(1.37 * ${w})`, fontSize: `calc(.46 * ${w})` });
       return c;
     }));
   }
@@ -350,6 +350,10 @@ function render() {
     : h?.result ? [...resultLines(h), ...v.notes] : h?.phase === "twice" ? ["All in. Run it twice?"] : h?.phase === "pair" ? ["Everyone is pairing their cards"] : h?.phase === "runout" ? [runLine(h)] : (h?.last ?? []).map((l) => `${nameOf(l.id)} ${VERBS[l.type]}${l.amount ? " " + amt(l.amount) : ""}`);
   const title = replay ? `Replay: ${h.name}` : v.phase === "hand" || v.phase === "between" ? h.name + (h.bomb ? " bomb pot" : "") : c.game === "choice" ? "Dealer's choice" : GAMES[c.game];
   const inHand = mine && v.phase === "hand", won = mine && winnings(h.result).has(v.me);
+  // Around the table clockwise from my left: up one side, across the top, down the other. I'm at the bottom.
+  const foes = order.map((s) => seatBox(s, h));
+  if (h?.ghost) foes.push(el(`div.seat${winnings(h.result).has("ghost") ? ".won" : ""}`, {}, el("div.name", {}, odds({ id: "ghost" }), "Ghost"), el("div", {}, amt(h.ghost.stack)), el(`div.cards${h.ghost.count > 3 ? ".many" : ""}`, {}, h.ghost.cards ? h.ghost.cards.map((x) => card(x)) : Array.from({ length: h.ghost.count }, () => card(null))), made(h.ghost.made, h, true), status({ id: "ghost" }, h)));
+  const sides = [0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 4][foes.length];
   document.title = !replay && inHand && mine.turn ? "Your turn" : "Poker";
   fill(app,
     el("header", {}, el("div", {}, title, el("span.dim", {}, ` ${num(c.sb)}/${num(c.bb)}${v.handNo ? ` · #${v.handNo}` : ""}${v.ranked && !replay ? " · ranked" : ""}${live ? "" : " · reconnecting"}`)), !replay && el("nav", {}, btn("Stats", openStats, ".text"), btn("You", () => open(drawYou), ".text"), btn("Table", () => open(drawTable), ".text"))),
@@ -358,9 +362,10 @@ function render() {
       btn("Allow", () => send({ type: "allow", id: a.id, yes: true })), btn("No", () => send({ type: "allow", id: a.id, yes: false })))),
     !replay && v.buys.map((b) => el("div.banner.ask", {}, el("span.grow", {}, `${b.name} wants to add ${num(b.amount)}`),
       btn("Approve", () => send({ type: "approveBuy", id: b.id, amount: b.amount, yes: true })), btn("No", () => send({ type: "approveBuy", id: b.id, amount: b.amount, yes: false })))),
-    el("div.seats", {}, order.map((s) => seatBox(s, h)), h?.ghost && el(`div.seat${winnings(h.result).has("ghost") ? ".won" : ""}`, {}, el("div.name", {}, odds({ id: "ghost" }), "Ghost"), el("div", {}, amt(h.ghost.stack)), el(`div.cards${h.ghost.count > 3 ? ".many" : ""}`, {}, h.ghost.cards ? h.ghost.cards.map((x) => card(x)) : Array.from({ length: h.ghost.count }, () => card(null))), made(h.ghost.made, h, true), status({ id: "ghost" }, h))),
-    el(`div.board${h?.boards.length > 1 ? ".two" : ""}`, {}, h && el(`div.pot${fresh.pot ? ".pop" : ""}`, {}, amt(h.pot)), h && boards(h), el("div.lines", {}, lines.map((x) => el("div", {}, x)), replay && !h.result && replay.frames.at(-1).result.showdown && h.phase !== "pair" &&
-      el("div.dim.small", {}, `% is among hands that reached showdown${h.game.startsWith("pine") && h.players.some((p) => p.cards?.length > 2) ? ", approximate until the last discard" : ""}`))),
+    el("div.ring", {}, el("div.felt"), el("div.top", {}, foes.slice(sides, foes.length - sides)), el("div.side", {}, foes.slice(0, sides).reverse()),
+      el(`div.board${h?.boards.length > 1 ? ".two" : ""}`, {}, h && el(`div.pot${fresh.pot ? ".pop" : ""}`, {}, amt(h.pot)), h && boards(h), el("div.lines", {}, lines.map((x) => el("div", {}, x)), replay && !h.result && replay.frames.at(-1).result.showdown && h.phase !== "pair" &&
+        el("div.dim.small", {}, `% is among hands that reached showdown${h.game.startsWith("pine") && h.players.some((p) => p.cards?.length > 2) ? ", approximate until the last discard" : ""}`))),
+      el("div.side", {}, foes.slice(foes.length - sides))),
     me && el(`div.me${inHand && mine.turn ? ".turn" : ""}${fresh.turn ? ".call" : ""}${won ? ".won" : ""}`, {}, el("div.row", {},
       el("div.grow", {}, el("div.name", {}, mine && !mine.split && odds(mine), me.name), el("div", {}, amt(inHand ? mine.stack : me.stack ?? 0), inHand && !mine.folded && mine.stack === 0 && el("span.tag", {}, "all in"), mine?.button && el("span.tag", {}, "D"), me.nit && el("span.tag", {}, "nit")),
         mine && status(mine, h)),
@@ -523,7 +528,7 @@ function drawReveal(bots) {
   if ($("menu").open) $("menu").close();
   const net = (name) => v.ledger.rows.find((r) => r.name === name)?.net ?? 0;
   fill($("app"), el("div.start", {}, el("h1", {}, "Who was who"), el("div", {}, `You finished ${signed(net("You"))} over ${num(v.handNo)} hands.`),
-    bots.map((b) => el("div", {}, el("div.row", {}, el("strong.grow", {}, `${b.name}: ${b.label}`), el("span", {}, signed(net(b.name)))), el("div.dim", {}, b.about))),
+    bots.map((b) => el("div", {}, el("div.row", {}, el("strong.grow", {}, `${b.name}: ${b.label}${b.left ? " (busted)" : ""}`), el("span", {}, signed(net(b.name)))), el("div.dim", {}, b.about))),
     btn("New table", () => location.reload(), ".main"), el("a.button", { href: "/" }, "Home")));
 }
 

@@ -1,11 +1,11 @@
 // Practice mode: one person against bots, all in the browser. It uses the same table code as the server and
 // speaks the same messages, so the page can treat it as if it were a WebSocket.
-import { type Bot, LABEL, decide, lineup, reveal } from "./bots.ts";
+import { type Bot, LABEL, buyIn, decide, feelResult, lineup, newBot, reveal } from "./bots.ts";
 import { cryptoRnd } from "./cards.ts";
 import type { Saved } from "./history.ts";
 import { type Command, type Table, command, join, newTable, saveHand, tick, view, viewReplay, viewStats } from "./table.ts";
 
-const ME = "me", KEY = "practice", VERSION = 1;
+const ME = "me", KEY = "practice", VERSION = 2;
 const ALLOWED = new Set(["act", "buy", "run", "show", "rabbit"]);
 const rnd = () => cryptoRnd(2 ** 32) / 2 ** 32;
 type Store = (key: string, value?: string) => string | null | void;
@@ -15,22 +15,24 @@ export class Practice {
   onopen = () => {};
   onmessage = (_: { data: string }) => {};
   t: Table;
-  bots: Bot[];
+  bots: Bot[]; // everyone who has played this session, including those who busted and left
+  settled: number; // the last hand whose moods and rebuys are done
   private store: Store;
   private hands = new Map<number, Saved>(); // until the page is closed
+  private plan: { step: string; ms: number; c: Command } | null = null; // what the next bot has already decided
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(store: Store) {
     this.store = store;
-    let old: { v: number; t: Table; bots: Bot[] } | null = null;
+    let old: { v: number; t: Table; bots: Bot[]; settled: number } | null = null;
     try { old = JSON.parse(store(KEY) || "null"); } catch { /* start over */ }
-    if (old?.v === VERSION) { this.t = old.t; this.bots = old.bots; }
+    if (old?.v === VERSION) { this.t = old.t; this.bots = old.bots; this.settled = old.settled; }
     else {
-      this.t = newTable(); this.bots = lineup(rnd);
+      this.t = newTable(); this.bots = lineup(rnd); this.settled = 0;
       join(this.t, ME, "You");
       this.do(ME, { type: "config", config: { twice: false } });
       this.do(ME, { type: "sit", seat: cryptoRnd(9) });
-      for (const b of this.bots) { join(this.t, b.id, b.name); this.do(b.id, { type: "sit" }); }
+      for (const b of this.bots) this.seat(b);
       this.do(ME, { type: "run", on: true });
     }
     queueMicrotask(() => this.onopen());
@@ -49,7 +51,7 @@ export class Practice {
       else if (m.type === "finish") {
         this.close();
         this.store(KEY, "");
-        this.reply({ reveal: this.bots.map((b) => ({ name: b.name, label: LABEL[b.type], about: reveal(b.style) })) });
+        this.reply({ reveal: this.bots.map((b) => ({ name: b.name, label: LABEL[b.type], about: reveal(b), left: !this.seatOf(b.id) })) });
       }
       else if (ALLOWED.has(m.type)) { this.do(ME, m); this.update(); }
       else throw new Error("Not in practice");
@@ -59,51 +61,95 @@ export class Practice {
   private reply(m: object) { this.onmessage({ data: JSON.stringify(m) }); }
   private do(id: string, c: Command) { command(this.t, id, c, Date.now(), cryptoRnd); }
 
+  private seatOf(id: string) { return this.t.seats.find((s) => s?.id === id); }
+  /** Bots buy in for any amount, so their chips are set here instead of through the usual rebuy, which has a cap. */
+  private chips(id: string, amount: number) {
+    this.seatOf(id)!.stack += amount;
+    this.t.people[id].bought += amount;
+  }
+  private seat(b: Bot, seat?: number) {
+    join(this.t, b.id, b.name);
+    this.do(b.id, { type: "sit", seat });
+    const all = buyIn(rnd) * this.t.config.bb;
+    this.chips(b.id, all - this.seatOf(b.id)!.stack);
+    return all;
+  }
+
+  /** Once after each hand: moods, then short stacks top up, and busted players buy back in or give up their seat. */
+  private settle() {
+    const t = this.t, h = t.hand!, news: string[] = [];
+    this.settled = t.handNo;
+    for (const b of this.bots) {
+      const p = h.players.find((x) => x.id === b.id), s = this.seatOf(b.id);
+      if (!p || !s) continue;
+      feelResult(b, (p.stack - p.start) / h.bb);
+      if (s.stack === 0 && (rnd() < .75 || this.bots.length > 80)) {
+        const n = buyIn(rnd) * h.bb;
+        this.chips(b.id, n); news.push(`${b.name} buys back in for ${n}`);
+      } else if (s.stack > 0 && s.stack < 25 * h.bb && rnd() < .25) {
+        const n = Math.ceil((80 * h.bb - s.stack) / 5) * 5;
+        this.chips(b.id, n); news.push(`${b.name} adds ${n}`);
+      }
+    }
+    return news;
+  }
+  /** Seats of players who busted and didn't rebuy go to someone new, once everyone has seen the showdown. */
+  private replace() {
+    const t = this.t, news: string[] = [];
+    for (const b of [...this.bots]) {
+      const k = t.seats.findIndex((s) => s?.id === b.id && s.stack === 0);
+      if (k < 0) continue;
+      t.seats[k] = null; // nothing to cash out
+      const fresh = newBot(this.bots, rnd);
+      this.bots.push(fresh);
+      news.push(`${b.name} leaves. ${fresh.name} sits down with ${this.seat(fresh, k)}`);
+    }
+    return news;
+  }
+
   /** Save, redraw, and line up whatever happens next. */
   private update() {
     const t = this.t, saved = t.phase !== "hand" && saveHand(t);
     if (saved) this.hands.set(t.handNo, saved);
-    this.store(KEY, JSON.stringify({ v: VERSION, t, bots: this.bots }));
+    const news = t.phase === "between" && this.settled !== t.handNo ? this.settle() : [];
+    this.store(KEY, JSON.stringify({ v: VERSION, t, bots: this.bots, settled: this.settled }));
     this.reply({ ...view(t, ME, new Set(Object.keys(t.people)), Date.now()), left: null, practice: true });
+    if (news.length) this.reply({ note: news.join(". ") });
     clearTimeout(this.timer);
     const wait = this.wait();
     if (wait !== null) this.timer = setTimeout(() => { this.next(); this.update(); }, wait);
   }
 
-  /** Milliseconds until the next step, or null when it is up to you. Never depends on anyone's cards. */
+  /** Milliseconds until the next step, or null when it is up to you. The same whether or not you folded, so you can study the hand. */
   private wait(): number | null {
-    const t = this.t, h = t.hand, playing = !!h?.players.some((p) => p.id === ME && !p.folded);
+    const t = this.t, h = t.hand, id = h && t.phase === "hand" ? h.players[h.toAct]?.id : null;
     if (t.phase === "hand") {
-      if (h!.phase === "runout") return playing ? 1500 : 500;
-      if (h!.players[h!.toAct].id === ME) return null;
-      return playing ? 350 + rnd() * 600 : 100;
+      if (h!.phase === "runout") return 1600;
+      if (id === ME) return null;
+      const step = `${t.handNo}:${h!.log.length}`;
+      if (this.plan?.step !== step) {
+        const { action, ms } = botAction(t, this.bots.find((b) => b.id === id)!, rnd);
+        this.plan = { step, ms, c: { type: "act", hand: t.handNo, step: h!.log.length, action } };
+      }
+      return this.plan.ms;
     }
     if (t.phase !== "between") return null;
-    const seat = t.seats.find((s) => s?.id === ME)!;
+    const seat = this.seatOf(ME)!;
     if (t.running && seat.stack + seat.add === 0) return null; // you're broke: the game waits for your rebuy
-    return h!.result!.showdown ? 3500 : playing ? 1500 : 700;
+    return h!.result!.showdown ? 4000 : 1800;
   }
 
   private next() {
-    const t = this.t, h = t.hand!;
-    if (t.phase === "hand" && h.phase === "bet") {
-      const id = h.players[h.toAct].id, bot = this.bots.find((b) => b.id === id)!;
-      const act = (action: Command & { type: "act" }) => this.do(id, action);
-      act({ type: "act", hand: t.handNo, step: h.log.length, action: botAction(t, bot, rnd) });
-      return;
-    }
-    if (t.phase === "between") for (const b of this.bots) { // short stacks top up
-      const s = t.seats.find((x) => x?.id === b.id)!, amount = t.config.buyIn - s.stack;
-      if (s.stack >= t.config.buyIn * .3) continue;
-      this.do(b.id, { type: "buy", amount });
-      this.do(ME, { type: "approveBuy", id: b.id, amount, yes: true });
-    }
+    const t = this.t;
+    if (t.phase === "hand" && t.hand!.phase === "bet") return this.do(t.hand!.players[t.hand!.toAct].id, this.plan!.c);
+    const news = t.phase === "between" ? this.replace() : [];
     tick(t, t.deadline!, cryptoRnd);
+    if (news.length) this.reply({ note: news.join(". ") });
   }
 }
 
 /** A bot gets its own seat's view and the public actions. Nothing else. */
 export function botAction(t: Table, bot: Bot, rnd: () => number) {
   const seen = t.hand!.log.filter((l) => ["fold", "check", "call", "raise"].includes(l.type)).map(({ id, street, type }) => ({ id, street, type }));
-  return decide(view(t, bot.id, new Set(), 0).hand!, bot.id, seen, bot.style, rnd);
+  return decide(view(t, bot.id, new Set(), 0).hand!, bot, seen, rnd);
 }
