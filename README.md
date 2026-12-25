@@ -48,6 +48,8 @@ Without this, everyone plays as a guest. With it, only signed-in people can crea
 ## House rules
 
 - **Button** moves to the next seated player each hand. There are no dead blinds.
+- **Folding** is always allowed, even when checking is free.
+- **Names:** signed-in players always go by their Discord name. Everyone else is marked as a guest.
 - **Timing out** checks if free, otherwise folds, then sits you out.
 - **Pineapple** is always a bomb pot. 3-card discards before the flop; 5-card before the flop, turn and river. Discards turn face up once everyone has chosen.
 - **Red river:** hold'em, but a red river means another river, with betting after each, until one is black. Best five of everything.
@@ -57,7 +59,7 @@ Without this, everyone plays as a guest. With it, only signed-in people can crea
 - **2-7 bounty** is for hold'em and red river. Win the main pot alone with 2-7 and everyone dealt in pays you. Your hand is shown.
 - **Nit game:** win a pot and show your hand to lose your nit button. Reaching showdown counts as showing. The last holder pays everyone else in the round.
 - **Run it twice** is offered on all-ins in one-board games, except red river. Everyone still in has to agree within 12 seconds. Each board plays for half of every pot. The first board is finished before the second.
-- **Rebuys** can be any amount up to the table's buy-in. The host approves them, and they arrive between hands. Leaving and sitting back down counts as a rebuy.
+- **Rebuys** can be any amount up to the table's buy-in. The host approves them, and they arrive between hands. Leaving and sitting back down counts as a rebuy. Once the first hand is dealt, newcomers need the host's approval too.
 - **Rabbit hunting** shows the cards that would have come after everyone folds. Anyone dealt in can ask, and the host can turn it off.
 - **Watching all cards** needs a Discord sign-in, no seat, and the host's approval. It starts on the next hand, and everyone sees who is watching.
 - **Odd chips** go to the first winner left of the button, and to the first board.

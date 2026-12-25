@@ -70,6 +70,7 @@ export class Practice {
   private seat(b: Bot, seat?: number) {
     join(this.t, b.id, b.name);
     this.do(b.id, { type: "sit", seat });
+    this.seatOf(b.id)!.ask = 0; // no approval needed here
     const all = buyIn(rnd) * this.t.config.bb;
     this.chips(b.id, all - this.seatOf(b.id)!.stack);
     return all;

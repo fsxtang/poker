@@ -89,9 +89,8 @@ export function join(t: Table, id: string, name: string) {
   t.host ||= id;
 }
 
-/** Seat a signed-in person under their Discord name, adding a number if someone has it. */
+/** Signed-in people always go by their Discord name, with a number added if someone has it. */
 export function joinMember(t: Table, id: string, name: string) {
-  if (t.people[id]) return;
   const base = name.replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 13) || "Player";
   for (let n = 1; ; n++) try { return join(t, id, n === 1 ? base : `${base} ${n}`); } catch (e) { if (n > 100) throw e; }
 }
@@ -113,8 +112,8 @@ export function command(t: Table, id: string, c: Command, now: number, rnd: (n: 
       const free = t.seats.findIndex((s) => !s);
       const k = Number.isInteger(c.seat) && t.seats[c.seat!] === null ? c.seat! : free;
       if (k < 0) throw new Error("No free seats");
-      // The first buy-in is automatic. Coming back after leaving is a rebuy, so the host approves it.
-      const again = t.people[id].bought > 0 && id !== t.host, stack = again ? 0 : t.config.buyIn;
+      // Before the first hand, buy-ins are automatic. After that, the host approves newcomers and anyone coming back.
+      const again = id !== t.host && (t.people[id].bought > 0 || t.handNo > 0), stack = again ? 0 : t.config.buyIn;
       t.seats[k] = { id, stack, out: false, ask: again ? t.config.buyIn : 0, add: 0, leaving: false, straddle: false, bank: t.config.bank * 1000 };
       t.people[id].bought += stack;
       stopWatching(t, id);
@@ -427,14 +426,14 @@ export function view(t: Table, me: string | null, online: Set<string>, now: numb
     chooser: t.phase === "choice" ? t.seats[t.button]?.id ?? null : null,
     seats: t.seats.map((s) => s && {
       id: s.id, name: nameOf(t, s.id), stack: inHand(t, s.id) ? null : s.stack, out: s.out, leaving: s.leaving,
-      online: online.has(s.id), nit: !!t.nit?.holding.includes(s.id),
+      online: online.has(s.id), guest: !isMember(s.id), nit: !!t.nit?.holding.includes(s.id),
       ...(s.id === me ? { straddle: s.straddle, ask: s.ask, add: s.add, room: Math.max(0, t.config.buyIn - chips(t, s.id)), bank: s.bank } : {}),
     }),
     watching: [...online].filter((id) => t.people[id] && !seatOf(t, id)).map((id) => nameOf(t, id)),
     ranked: t.ranked, all, allCards: t.watching.map((id) => nameOf(t, id)),
     myWatch: !me ? null : t.watching.includes(me) ? "on" : t.approved.includes(me) ? "next" : t.asked.includes(me) ? "asked" : null,
     asked: me === t.host ? who(t.asked) : [], approved: me === t.host ? who(t.approved) : [],
-    buys: me === t.host ? seated(t).filter((s) => s.ask).map((s) => ({ id: s.id, name: nameOf(t, s.id), amount: s.ask })) : [],
+    buys: me === t.host ? seated(t).filter((s) => s.ask).map((s) => ({ id: s.id, name: nameOf(t, s.id), amount: s.ask, guest: !isMember(s.id), first: t.people[s.id].bought === 0 })) : [],
     rabbit: t.rabbit, canRabbit: canRabbit(t, me),
     ledger: ledger(t), notes: t.notes, banking: t.banking,
     left: t.deadline === null ? null : Math.max(0, t.deadline - now), // ms, so client clocks don't matter

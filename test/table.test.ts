@@ -178,6 +178,7 @@ test("anyone dealt in can show after the hand, nobody can during it", () => {
 test("signing in mid-hand keeps the seat, cards, chips and host role", () => {
   const { t, rnd } = setup(3);
   const before = view(t, "p0", new Set(), 0), u = adopt(t, "p0", "d-1"), after = view(u, "d-1", new Set(), 0);
+  before.seats[0]!.guest = false; // the only thing that should change
   assert.deepEqual(after, JSON.parse(JSON.stringify(before).replaceAll('"p0"', '"d-1"')));
   assert.equal(u.host, "d-1");
   assert.equal(adopt(u, "p1", "d-1"), u, "cannot take over a second seat");
@@ -280,4 +281,33 @@ test("a table saved by the previous version loads", () => {
   for (const s of old.seats) if (s) { delete s.ask; delete s.add; s.topUp = false; }
   const u = upgrade(old);
   assert.equal(u.config.rabbit, true); assert.deepEqual([u.seats[0]!.ask, u.seats[0]!.add], [0, 0]);
+});
+test("newcomers need the host's approval once the game has started, but not before", () => {
+  const { t, rnd } = setup(3);
+  const go = (id: string, c: Command) => command(t, id, c, 0, rnd), seat = () => t.seats.find((s) => s?.id === "new")!;
+  assert.ok(["p0", "p1", "p2"].every((id) => t.people[id].bought === 200));
+  join(t, "new", "New"); go("new", { type: "sit" });
+  assert.deepEqual([seat().stack, seat().ask, t.people.new.bought], [0, 200, 0]);
+  assert.deepEqual(view(t, "p0", new Set(), 0).buys, [{ id: "new", name: "New", amount: 200, guest: true, first: true }]);
+  const next = () => { while (t.phase === "hand") tick(t, t.deadline!, rnd); for (const s of t.seats) if (s) s.out = false; tick(t, t.deadline!, rnd); };
+  next(); assert.ok(!t.hand!.players.some((p) => p.id === "new"), "not dealt in without approval");
+  go("p0", { type: "approveBuy", id: "new", amount: 200, yes: true });
+  next(); assert.ok(t.hand!.players.some((p) => p.id === "new"));
+  assert.equal(ledger(t).rows.reduce((a, r) => a + r.net, 0), 0);
+});
+test("signing in replaces a made-up name with the Discord one", () => {
+  const { t } = setup(3);
+  const u = adopt(t, "p1", "d-1"); joinMember(u, "d-1", "Sam");
+  assert.equal(u.people["d-1"].name, "Sam");
+  joinMember(u, "d-1", "Sam"); assert.equal(u.people["d-1"].name, "Sam", "and stays put on reconnecting");
+  assert.deepEqual(view(u, null, new Set(), 0).seats.slice(0, 3).map((s) => s!.guest), [true, false, true]);
+});
+test("open folding: allowed when checking is free, and replays the same", () => {
+  const { t, rnd } = setup(3);
+  const act = (type: "call" | "check" | "fold") => { const h = t.hand!; command(t, h.players[h.toAct].id, { type: "act", hand: 1, step: h.log.length, action: { type } }, 0, rnd); };
+  act("call"); act("call"); act("check");
+  assert.equal(t.hand!.street, 1);
+  act("fold"); act("check"); act("fold");
+  assert.equal(t.phase, "between"); assert.equal(t.hand!.result!.showdown, false);
+  assert.deepEqual(viewReplay(saveHand(t)!, null).at(-1)!.result, t.hand!.result);
 });

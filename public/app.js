@@ -246,7 +246,7 @@ function seatBox(s, h) {
   const inHand = v.phase === "hand" && p, won = playing && winnings(h.result).has(s.id);
   return el(`div.seat${inHand && p.folded ? ".fold" : ""}${s.out && !inHand ? ".away" : ""}${inHand && p.turn ? ".turn" : ""}${won ? ".won" : ""}`, {},
     el("div.name", { title: s.name }, playing && !p.split && odds(p), s.name),
-    el("div", {}, amt(inHand ? p.stack : s.stack ?? 0), inHand && !p.folded && p.stack === 0 && el("span.tag", {}, "all in"), p?.button && el("span.tag", { title: "Dealer button" }, "D"), s.nit && el("span.tag", { title: "Still holds the nit button" }, "nit"),
+    el("div", {}, amt(inHand ? p.stack : s.stack ?? 0), inHand && !p.folded && p.stack === 0 && el("span.tag", {}, "all in"), p?.button && el("span.tag", { title: "Dealer button" }, "D"), s.nit && el("span.tag", { title: "Still holds the nit button" }, "nit"), v.login && s.guest && el("span.tag", { title: "Not signed in, so this name isn't verified" }, "guest"),
       !s.online ? el("span.tag", {}, "offline") : s.out && el("span.tag", {}, "out")),
     playing && p.split ? splitRows(p) : playing && !(p.folded && !p.cards) ? el(`div.cards${p.count > 3 ? ".many" : ""}`, {}, p.cards ? p.cards.map((c) => card(c)) : Array.from({ length: p.count }, () => card(null))) : null,
     playing && tossed(p), playing && made(p.made, h, true), playing && status(p, h), inHand && p.turn && clock());
@@ -299,7 +299,7 @@ function actions(h, me) {
     }
     return box;
   }
-  const main = el("div.row", {}, all.at(-1).check ? every && btn("Check", () => act({ type: "check" })) : [btn(all.length > 1 ? "Fold all" : "Fold", () => act({ type: "fold" })), n > 0 && btn(`Call ${amt(l.call)}${n > 1 ? ` × ${n}` : ""}`, () => act({ type: "call", keep: kept }), l.raise ? "" : ".main")].filter(Boolean));
+  const main = el("div.row", {}, [btn(all.length > 1 ? "Fold all" : "Fold", () => act({ type: "fold" })), all.at(-1).check ? every && btn("Check", () => act({ type: "check" })) : n > 0 && btn(`Call ${amt(l.call)}${n > 1 ? ` × ${n}` : ""}`, () => act({ type: "call", keep: kept }), l.raise ? "" : ".main")].filter(Boolean));
   if (l.raise) {
     const { min, max } = l.raise, key = `${v.handNo}:${h.step}:${n}`;
     if (betKey !== key) { betKey = key; betTo = min; }
@@ -312,7 +312,7 @@ function actions(h, me) {
       go.textContent = betTo === mine.bet + Math.ceil(mine.stack / n) ? `All in ${amt(betTo)}${n > 1 ? ` × ${n}` : ""}` : `${opening ? "Bet" : "Raise to"} ${amt(betTo)}${n > 1 ? ` × ${n}` : ""}`;
     };
     range.oninput = () => set(+range.value); box2.oninput = () => set(box2.value * unit, box2); box2.onchange = () => set(betTo);
-    const level = mine.bet + l.call, pot = h.pot + l.call * n; // a pot-sized raise is on top of the call
+    const level = mine.bet + l.call, pot = (h.pot + l.call * n) / n; // a pot-sized raise is on top of the call, and is shared by the hands I'm playing
     main.append(go);
     box.append(el("div.row", {}, btn("½ pot", () => set(level + pot / 2)), btn("⅔ pot", () => set(level + pot * 2 / 3)), btn("Pot", () => set(level + pot)), btn("Max", () => set(max))),
       el("div.row", {}, el("div.grow", {}, range), box2));
@@ -360,7 +360,7 @@ function render() {
     !replay && v.allCards.length > 0 && el("div.banner", {}, "Watching all cards: " + v.allCards.join(", ")),
     !replay && v.asked.map((a) => el("div.banner.ask", {}, el("span.grow", {}, `${a.name} wants to watch all cards`),
       btn("Allow", () => send({ type: "allow", id: a.id, yes: true })), btn("No", () => send({ type: "allow", id: a.id, yes: false })))),
-    !replay && v.buys.map((b) => el("div.banner.ask", {}, el("span.grow", {}, `${b.name} wants to add ${num(b.amount)}`),
+    !replay && v.buys.map((b) => el("div.banner.ask", {}, el("span.grow", {}, `${b.name}${b.guest && v.login ? " (guest)" : ""} wants to ${b.first ? "sit down with" : "add"} ${num(b.amount)}`),
       btn("Approve", () => send({ type: "approveBuy", id: b.id, amount: b.amount, yes: true })), btn("No", () => send({ type: "approveBuy", id: b.id, amount: b.amount, yes: false })))),
     el("div.ring", {}, el("div.felt"), el("div.top", {}, foes.slice(sides, foes.length - sides)), el("div.side", {}, foes.slice(0, sides).reverse()),
       el(`div.board${h?.boards.length > 1 ? ".two" : ""}`, {}, h && el(`div.pot${fresh.pot ? ".pop" : ""}`, {}, amt(h.pot)), h && boards(h), el("div.lines", {}, lines.map((x) => el("div", {}, x)), replay && !h.result && replay.frames.at(-1).result.showdown && h.phase !== "pair" &&

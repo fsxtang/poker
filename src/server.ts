@@ -76,10 +76,11 @@ export class PokerTable extends DurableObject<Env> {
         const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(msg.token));
         const guest = hex(new Uint8Array(sum)).slice(0, 16), user: User | null = ws.deserializeAttachment()?.user ?? null;
         ws.serializeAttachment({ user, id: user?.id ?? guest });
-        if (user && !this.t.people[user.id]) {
+        if (user) {
+          const before = this.t.people[user.id]?.name;
           this.t = adopt(this.t, guest, user.id);
           joinMember(this.t, user.id, user.name);
-          return await this.save();
+          if (this.t.people[user.id].name !== before) return await this.save();
         }
         return this.broadcast();
       }
@@ -104,7 +105,10 @@ export class PokerTable extends DurableObject<Env> {
         if (!row || JSON.parse(row.data).v !== RULES) throw new Error("That hand is gone");
         return ws.send(JSON.stringify({ replay: { no: msg.no, frames: viewReplay(JSON.parse(row.data), id) } }));
       }
-      if (msg.type === "name") join(t, id, msg.name);
+      if (msg.type === "name") {
+        if (isMember(id)) throw new Error("You go by your Discord name");
+        join(t, id, msg.name);
+      }
       else if (msg.type === "ranked" || msg.type === "clearLifetime") {
         if (id !== this.owner) throw new Error("Only the site owner can do that");
         if (msg.type === "ranked") t.ranked = !!msg.on;

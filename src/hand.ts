@@ -318,7 +318,6 @@ export function act(h: Hand, id: string, a: Action) {
   let amount: number | undefined;
   switch (a.type) {
     case "fold":
-      if (ok.check) throw new Error("You can check for free");
       p.folded = true;
       p.split?.forEach((s) => (s.folded = true));
       break;
